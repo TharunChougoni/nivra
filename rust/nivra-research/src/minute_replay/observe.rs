@@ -2,15 +2,20 @@ use super::*;
 use nivra_core::{
     execution::minutes_since_open,
     market::MAX_FINANCIAL_AGE_MS,
-    strategy::{Feature, median_move},
+    strategy::{Feature, FeatureSettings, median_move},
 };
 use nivra_luau::luau::action::{
     ActionBook, ActionHeld, ActionInstrument, ActionObservation, ActionProspect, ActionQuote,
 };
+use std::collections::HashMap;
 
 const LOOKBACK: usize = 20;
 const SESSION_START_MINUTE: u32 = 555;
 const HISTORY_INTERVAL_MS: i64 = 30_000;
+/// Archived minute bars carry no exchange circuit limits. Distance is measured
+/// to the standard ±10% band around the previous session close (or the
+/// session's first open when no earlier session was replayed).
+const CIRCUIT_BAND_FRACTION: f64 = 0.10;
 
 fn paise(value: Amount) -> Result<i64> {
     Ok(i64::try_from(
@@ -61,37 +66,160 @@ impl FastSample {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Baseline {
+    volume_sum: f64,
+    sessions: u32,
+    last_close: Option<i64>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SessionState {
+    cum_volume: u64,
+    cum_traded_paise: i128,
+    cum_typical_paise_volume: i128,
+    avg_daily_volume: Option<f64>,
+    ref_paise: Option<i64>,
+    last_close: Option<i64>,
+}
+
+fn bar_imbalance(bar: Bar) -> Option<f64> {
+    let range = bar.high.checked_sub(bar.low)?;
+    if range <= 0 {
+        return None;
+    }
+    let value = (bar.close - bar.low) as f64 / range as f64;
+    value.is_finite().then(|| value.clamp(0.0, 1.0))
+}
+
+/// Split the bar's volume into two-sided touch depth whose imbalance matches
+/// the bar's close-in-range pressure while keeping at least 5% on each side.
+fn quote_units(units: u64, imbalance: Option<f64>) -> (u64, u64) {
+    let Some(imbalance) = imbalance else {
+        return (units, units);
+    };
+    if units < 2 {
+        return (units, units);
+    }
+    let share = imbalance.clamp(0.05, 0.95);
+    let bid = ((units as f64) * share).round() as u64;
+    let bid = bid.clamp(1, units - 1);
+    (bid, units - bid)
+}
+
+/// Reusable per-day observation buffers. A day's selected keys live in the
+/// caller's `DayContext`, so clearing these vectors between minutes keeps every
+/// allocation out of the per-minute hot loop.
+pub(super) struct Scratch<'a> {
+    feature_pool: Vec<Vec<(&'a str, f64)>>,
+    prospect_map: Vec<usize>,
+    prospects: Vec<ActionProspect<'a>>,
+    instruments: Vec<ActionInstrument<'a>>,
+    quotes: Vec<(&'a str, ActionQuote)>,
+    positions: Vec<(&'a str, ActionHeld)>,
+}
+
+impl<'a> Scratch<'a> {
+    pub(super) fn new() -> Self {
+        Self {
+            feature_pool: Vec::new(),
+            prospect_map: Vec::new(),
+            prospects: Vec::new(),
+            instruments: Vec::new(),
+            quotes: Vec::new(),
+            positions: Vec::new(),
+        }
+    }
+}
+
 /// Zero-allocation per-day feature scanner matching `Scanner::observe_price` +
-/// `indexed_features` with `fields = None` bit-for-bit.
+/// `indexed_features` with `fields = None` bit-for-bit, plus the causal
+/// bar-derived intraday session proxies.
 #[derive(Default)]
 pub(super) struct FastScanner {
     samples: Vec<FastSample>,
     moves: Vec<f64>,
-    feature_bufs: Vec<Vec<(&'static str, f64)>>,
+    sessions: Vec<SessionState>,
+    day_keys: Vec<String>,
+    baselines: HashMap<String, Baseline>,
 }
 
 impl FastScanner {
     pub(super) fn reset(&mut self) {
+        for (key, state) in self.day_keys.iter().zip(self.sessions.iter()) {
+            if state.cum_volume == 0 && state.last_close.is_none() {
+                continue;
+            }
+            let entry = self.baselines.entry(key.clone()).or_default();
+            if state.cum_volume > 0 {
+                entry.volume_sum += state.cum_volume as f64;
+                entry.sessions += 1;
+            }
+            if let Some(close) = state.last_close {
+                entry.last_close = Some(close);
+            }
+        }
+        self.day_keys.clear();
+        self.sessions.clear();
         self.samples.clear();
+        self.moves.clear();
     }
 
     fn ensure_len(&mut self, n: usize) {
         if self.samples.len() < n {
             self.samples.resize(n, FastSample::default());
         }
-        if self.feature_bufs.len() < n {
-            self.feature_bufs.resize_with(n, || Vec::with_capacity(8));
+    }
+
+    /// Advance cumulative session OHLCV proxies for every completed bar. Uses
+    /// only bars up to this minute; position/history lookahead is impossible.
+    pub(super) fn record_bars(&mut self, day: &DayContext<'_>, bars: &[Option<Bar>]) {
+        let n = day.selected.len();
+        if self.day_keys.is_empty() && n > 0 {
+            self.day_keys = day.selected.iter().map(Clone::clone).collect();
+            self.sessions.clear();
+            self.sessions.resize_with(n, SessionState::default);
+            for (idx, key) in day.selected.iter().enumerate() {
+                if let Some(baseline) = self.baselines.get(key.as_str()) {
+                    if baseline.sessions > 0 && baseline.volume_sum > 0.0 {
+                        self.sessions[idx].avg_daily_volume =
+                            Some(baseline.volume_sum / f64::from(baseline.sessions));
+                    }
+                    self.sessions[idx].ref_paise = baseline.last_close;
+                }
+            }
+        }
+        for (idx, bar) in bars.iter().enumerate() {
+            let Some(bar) = bar else { continue };
+            let Some(state) = self.sessions.get_mut(idx) else {
+                continue;
+            };
+            if bar.volume > 0 {
+                let volume = bar.volume as u64;
+                state.cum_volume = state.cum_volume.saturating_add(volume);
+                state.cum_traded_paise = state
+                    .cum_traded_paise
+                    .saturating_add(i128::from(bar.close) * i128::from(bar.volume));
+                let typical = i128::from(bar.high) + i128::from(bar.low) + i128::from(bar.close);
+                state.cum_typical_paise_volume = state
+                    .cum_typical_paise_volume
+                    .saturating_add(typical * i128::from(bar.volume));
+            }
+            state.last_close = Some(bar.close);
+            state.ref_paise.get_or_insert(bar.open);
         }
     }
 }
 
 impl Lane {
-    pub(super) fn observe_dense(
+    pub(super) fn observe_dense<'a>(
         &mut self,
-        r: &Request,
+        r: &'a Request,
         at: i64,
-        day: &DayContext<'_>,
+        day: &DayContext<'a>,
         close_buf: &[Option<FastQuote>],
+        bars: &[Option<Bar>],
+        scratch: &mut Scratch<'a>,
     ) -> Result<()> {
         let n = day.selected.len();
         self.scanner.ensure_len(n);
@@ -113,11 +241,29 @@ impl Lane {
         }
         let median = median_move(self.scanner.moves.iter().copied());
         let mins = minutes_since_open(at, SESSION_START_MINUTE);
+        let settings = FeatureSettings::default();
 
-        let mut prospects: Vec<ActionProspect<'_>> = Vec::with_capacity(n);
+        let Scratch {
+            feature_pool,
+            prospect_map,
+            prospects,
+            instruments,
+            quotes,
+            positions,
+        } = scratch;
+        if feature_pool.len() < n {
+            feature_pool.resize_with(n, || Vec::with_capacity(12));
+        }
+        prospect_map.clear();
+        prospects.clear();
+        instruments.clear();
+        quotes.clear();
+        positions.clear();
+
+        let selected = day.selected;
         let mut rank = 0u64;
-        for (idx, key) in day.selected.iter().enumerate() {
-            if close_buf[idx].is_none() || self.book.positions.contains_key(key) {
+        for (idx, key) in selected.iter().enumerate() {
+            if close_buf[idx].is_none() || self.book.positions.contains_key(key.as_str()) {
                 continue;
             }
             let s = &self.scanner.samples[idx];
@@ -128,7 +274,7 @@ impl Lane {
             if !current.is_finite() || current <= 0.0 {
                 continue;
             }
-            let feats = &mut self.scanner.feature_bufs[idx];
+            let mut feats = std::mem::take(&mut feature_pool[idx]);
             feats.clear();
             feats.push((Feature::Price.as_str(), current));
             if let Some(m) = mins
@@ -191,36 +337,75 @@ impl Lane {
                     }
                 }
             }
+            if let Some(state) = self.scanner.sessions.get(idx) {
+                if state.cum_volume > 0 {
+                    let vwap_paise =
+                        state.cum_typical_paise_volume as f64 / (3.0 * state.cum_volume as f64);
+                    let vwap = vwap_paise / 100.0;
+                    if vwap.is_finite() && vwap > 0.0 {
+                        feats.push((Feature::SessionVwap.as_str(), vwap));
+                    }
+                    let traded = state.cum_traded_paise as f64 / 100.0;
+                    if traded.is_finite() {
+                        feats.push((Feature::TradedValue.as_str(), traded));
+                    }
+                    if let Some(rvol) =
+                        settings.relative_volume(state.cum_volume, state.avg_daily_volume, mins)
+                        && rvol.is_finite()
+                    {
+                        feats.push((Feature::RelVolumeTod.as_str(), rvol));
+                    }
+                }
+                if let Some(bar) = bars[idx]
+                    && let Some(imbalance) = bar_imbalance(bar)
+                {
+                    feats.push((Feature::BookImbalance.as_str(), imbalance));
+                }
+                if let Some(reference) = state.ref_paise
+                    && reference > 0
+                {
+                    let reference = reference as f64;
+                    let lower = reference * (1.0 - CIRCUIT_BAND_FRACTION);
+                    let upper = reference * (1.0 + CIRCUIT_BAND_FRACTION);
+                    let current_paise = current * 100.0;
+                    let distance = ((current_paise - lower).min(upper - current_paise))
+                        / current_paise
+                        * 10_000.0;
+                    if distance.is_finite() {
+                        feats.push((Feature::CircuitDistanceBps.as_str(), distance));
+                    }
+                }
+            }
             rank += 1;
             prospects.push(ActionProspect {
                 key: key.as_str(),
                 rank,
                 score: abs_move,
-                features: feats.clone(),
+                features: feats,
             });
+            prospect_map.push(idx);
         }
 
         // Build ActionInstrument and ActionQuote slices directly from the
         // pre-sorted lexicographic index without cloning Instrument structs
         // or round-tripping paise through Decimal.
-        let mut action_instruments =
-            Vec::with_capacity(day.lex_order.len() + self.book.positions.len());
-        let mut action_quotes = Vec::with_capacity(day.lex_order.len());
         for &idx in &day.lex_order {
             if let Some(q) = close_buf[idx] {
-                let key = day.selected[idx].as_str();
-                action_instruments.push(ActionInstrument {
+                let key = selected[idx].as_str();
+                instruments.push(ActionInstrument {
                     key,
                     tick_paise: day.ticks[idx],
                     lot_size: 1,
                 });
-                action_quotes.push((
+                let (bid_units, ask_units) =
+                    quote_units(q.units, bars[idx].and_then(bar_imbalance));
+                quotes.push((
                     key,
                     ActionQuote {
                         bid_paise: Some(q.bid_paise),
                         ask_paise: Some(q.ask_paise),
-                        bid_units: q.units,
-                        ask_units: q.units,
+                        bid_units,
+                        ask_units,
                         last_paise: None,
                         at_ms: at,
                     },
@@ -234,8 +419,13 @@ impl Lane {
                     .get(key.as_str())
                     .is_some_and(|&idx| close_buf[idx].is_some());
                 if !in_close {
-                    action_instruments.push(ActionInstrument {
-                        key: key.as_str(),
+                    let request_key = r
+                        .instruments
+                        .get_key_value(key.as_str())
+                        .map(|(key, _)| key.as_str())
+                        .ok_or("minute_replay_key_missing")?;
+                    instruments.push(ActionInstrument {
+                        key: request_key,
                         tick_paise: self.ticks[key],
                         lot_size: 1,
                     });
@@ -260,39 +450,38 @@ impl Lane {
             self.realised_fills_len = self.book.fills.len();
         }
 
-        let positions: Vec<(&str, ActionHeld)> = if self.book.positions.is_empty() {
-            Vec::new()
-        } else {
-            self.book
-                .positions
-                .iter()
-                .map(|(key, p)| {
-                    Ok((
-                        key.as_str(),
-                        ActionHeld {
-                            units: p.units,
-                            entry_paise: paise(p.entry.amount())?,
-                            mark_paise: paise(p.mark.amount())?,
-                            marked_at_ms: p.marked_at,
-                            exit_intent: p
-                                .exit_intent
-                                .as_ref()
-                                .map(crate::option_backtest::exit_paise)
-                                .transpose()?
-                                .unwrap_or_default(),
-                        },
-                    ))
-                })
-                .collect::<Result<_>>()?
-        };
+        if !self.book.positions.is_empty() {
+            for (key, p) in &self.book.positions {
+                let held_key = r
+                    .instruments
+                    .get_key_value(key.as_str())
+                    .map(|(key, _)| key.as_str())
+                    .ok_or("minute_replay_key_missing")?;
+                positions.push((
+                    held_key,
+                    ActionHeld {
+                        units: p.units,
+                        entry_paise: paise(p.entry.amount())?,
+                        mark_paise: paise(p.mark.amount())?,
+                        marked_at_ms: p.marked_at,
+                        exit_intent: p
+                            .exit_intent
+                            .as_ref()
+                            .map(crate::option_backtest::exit_paise)
+                            .transpose()?
+                            .unwrap_or_default(),
+                    },
+                ));
+            }
+        }
 
         let obs = ActionObservation {
             at_ms: at,
-            prospects,
+            prospects: std::mem::take(prospects),
             options: None,
-            instruments: action_instruments,
-            quotes: action_quotes,
-            positions,
+            instruments: std::mem::take(instruments),
+            quotes: std::mem::take(quotes),
+            positions: std::mem::take(positions),
             book: ActionBook {
                 sleeve: SLEEVE,
                 equity_paise: paise(equity)?,
@@ -311,8 +500,19 @@ impl Lane {
             sizing: self.sizing,
             costs: self.costs,
         };
+        let mut obs = obs;
+        let result = self.script.call(&obs);
+        for (idx, p) in prospect_map.drain(..).zip(obs.prospects.iter_mut()) {
+            feature_pool[idx] = std::mem::take(&mut p.features);
+        }
+        prospect_map.clear();
+        obs.prospects.clear();
+        *prospects = obs.prospects;
+        *instruments = obs.instruments;
+        *quotes = obs.quotes;
+        *positions = obs.positions;
 
-        match self.script.call(&obs) {
+        match result {
             Ok(outputs) if outputs.is_empty() => (),
             Ok(outputs) => {
                 // Only materialize owned Instrument structs when the strategy

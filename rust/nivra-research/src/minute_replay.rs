@@ -3,6 +3,8 @@
 //! The intrabar path is for held protection only, never strategy input.
 mod cache;
 mod observe;
+#[cfg(test)]
+mod tests;
 use crate::option_backtest::Script;
 pub use crate::option_backtest::Strategy;
 use chrono::NaiveDate;
@@ -41,7 +43,7 @@ const SLEEVE: SleeveId = SleeveId::CashIntraday;
 
 /// Increment the simulation revision when changing trading semantics.
 pub fn evaluator_sha256() -> String {
-    sha256_hex(format!("minute_replay\n{ACTION_ABI}\nsimulation=1\nT-1,close,eligible-open,OLHC,outward-bps,mis,forced-flat\n{}",action_runner_sha256()).as_bytes())
+    sha256_hex(format!("minute_replay\n{ACTION_ABI}\nsimulation=2\nT-1,close,eligible-open,OLHC,outward-bps,mis,forced-flat\n{}",action_runner_sha256()).as_bytes())
 }
 
 pub struct Request {
@@ -88,6 +90,11 @@ pub(super) struct FastQuote {
     pub(super) bid_paise: i64,
     pub(super) ask_paise: i64,
     pub(super) units: u64,
+}
+/// The current minute's selected bars and the preceding completed minute's depth.
+pub(super) struct MinuteData<'a> {
+    pub(super) bars: &'a [Option<Bar>],
+    pub(super) depth: &'a [u64],
 }
 
 /// Per-day dense lookup tables so the per-minute loop avoids string hashing,
@@ -292,14 +299,14 @@ fn run_from_db(
             ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
             let selected: Vec<String> = ranked
                 .into_iter()
-                .take(request.universe_size)
-                .map(|(key, _)| key)
-                .filter(|key| {
+                .filter(|(key, _)| {
                     request
                         .instrument_split
                         .as_ref()
                         .is_none_or(|(s, t)| s.admits(*t, key))
                 })
+                .take(request.universe_size)
+                .map(|(key, _)| key)
                 .collect();
             plan.push((day, selected));
         }
@@ -486,6 +493,7 @@ fn run_lane_worker(
             continue;
         }
         let day_ctx = DayContext::new(request, ticks, &prepared.selected);
+        let mut scratch = observe::Scratch::new();
         let in_master: Vec<bool> = prepared
             .day_keys
             .iter()
@@ -546,11 +554,21 @@ fn run_lane_worker(
             if ist_minute(*at) > request.mis.square_off_minute {
                 continue;
             }
-            lane.minute_dense(request, *at, &day_ctx, &minute_bars, &depth, &mut close_buf)
-                .map_err(|e| {
-                    abort.store(true, Ordering::Release);
-                    e.to_string()
-                })?;
+            lane.minute_dense(
+                request,
+                *at,
+                &day_ctx,
+                MinuteData {
+                    bars: &minute_bars,
+                    depth: &depth,
+                },
+                &mut close_buf,
+                &mut scratch,
+            )
+            .map_err(|e| {
+                abort.store(true, Ordering::Release);
+                e.to_string()
+            })?;
             for (sel_idx, bar) in minute_bars.iter().enumerate() {
                 if let Some(b) = bar {
                     depth[sel_idx] = b.volume as u64;
@@ -666,13 +684,13 @@ impl<'a> Replay<'a> {
                 ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
                 self.selected = ranked
                     .into_iter()
-                    .take(r.universe_size)
-                    .map(|(key, _)| key)
-                    .filter(|key| {
+                    .filter(|(key, _)| {
                         r.instrument_split
                             .as_ref()
                             .is_none_or(|(s, t)| s.admits(*t, key))
                     })
+                    .take(r.universe_size)
+                    .map(|(key, _)| key)
                     .collect();
                 self.universes.insert(day, self.selected.clone());
                 self.depth.clear();
@@ -717,14 +735,18 @@ impl<'a> Replay<'a> {
                 self.minute_bars[idx] = Some(*bar);
             }
         }
+        let mut scratch = observe::Scratch::new();
         for lane in &mut self.lanes {
             lane.minute_dense(
                 r,
                 at,
                 &day_ctx,
-                &self.minute_bars,
-                &self.depth,
+                MinuteData {
+                    bars: &self.minute_bars,
+                    depth: &self.depth,
+                },
                 &mut self.close_buf,
+                &mut scratch,
             )?;
         }
         for (idx, bar) in self.minute_bars.iter().enumerate() {
@@ -872,15 +894,17 @@ impl Lane {
         Ok(())
     }
 
-    fn minute_dense(
+    fn minute_dense<'a>(
         &mut self,
-        r: &Request,
+        r: &'a Request,
         at: i64,
-        day: &DayContext<'_>,
-        bars: &[Option<Bar>],
-        depth: &[u64],
+        day: &DayContext<'a>,
+        data: MinuteData<'_>,
         close_buf: &mut [Option<FastQuote>],
+        scratch: &mut observe::Scratch<'a>,
     ) -> Result<()> {
+        let bars = data.bars;
+        let depth = data.depth;
         // Never price an open from that minute's eventual volume. Use only
         // the preceding completed bar's depth until this minute closes.
         let square = ist_minute(at) == r.mis.square_off_minute;
@@ -941,8 +965,9 @@ impl Lane {
             }
             self.protect(end - 1, &mut last)?;
         }
+        self.scanner.record_bars(day, bars);
         if self.pending.is_none() && any_close && ist_minute(end) < r.mis.square_off_minute {
-            self.observe_dense(r, end, day, close_buf)?;
+            self.observe_dense(r, end, day, close_buf, bars, scratch)?;
         }
         Ok(())
     }

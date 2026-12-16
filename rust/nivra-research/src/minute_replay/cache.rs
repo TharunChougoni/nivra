@@ -22,7 +22,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const MAGIC: &[u8; 8] = b"NVMRC001";
+const MAGIC: &[u8; 8] = b"NVMRC002";
 const IO_BUF_BYTES: usize = 256 * 1024;
 const MAX_CACHE_FILES: usize = 8;
 const MAX_DAYS: usize = 4_096;
