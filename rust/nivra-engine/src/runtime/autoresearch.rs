@@ -566,9 +566,11 @@ pub(crate) fn execute_with(
             }
             let spent = store.day_spend(nivra_core::time::ist_date(now))?;
             let limits = settings.day_limits();
+            let peaks = coordinator::goal_peaks(&arenas, night)?;
             Ok(json!({
                 "night":night,
                 "quota_left":quotas,
+                "peaks":peaks,
                 "ideas":plan::queue(&arenas, night)?,
                 "closed_families":arena::closed_families(&arenas)?,
                 "forward":promotion::status(&arenas, None)?["forward_tests"],

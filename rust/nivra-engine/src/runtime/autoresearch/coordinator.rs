@@ -17,7 +17,7 @@ use chrono::NaiveDate;
 use nivra_core::research::*;
 use nivra_core::time::ist_date;
 use nivra_store::research_memory::{FindingQuery, Store};
-use nivra_store::research_v3::{ArenaStore, IdeaStatus, ResearchDay};
+use nivra_store::research_v3::{ArenaStore, EvaluationRow, IdeaStatus, Promotion, ResearchDay};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -113,6 +113,179 @@ fn pid_alive(pid: u32) -> bool {
     std::path::Path::new(&format!("/proc/{pid}")).exists()
 }
 
+/// One arena's clean passing Sharpe before tonight and during tonight.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ArenaPeak {
+    pub prior_sharpe: Option<f64>,
+    pub tonight_sharpe: Option<f64>,
+}
+
+impl ArenaPeak {
+    pub(crate) fn new_peak_tonight(&self) -> bool {
+        match (self.prior_sharpe, self.tonight_sharpe) {
+            (None, Some(_)) => true,
+            (Some(prior), Some(tonight)) => tonight > prior,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn to_json(self) -> Value {
+        json!({
+            "peak_sharpe": self.prior_sharpe,
+            "tonight_peak_sharpe": self.tonight_sharpe,
+            "new_peak_tonight": self.new_peak_tonight(),
+        })
+    }
+}
+
+fn passing_sharpe(row: &EvaluationRow) -> Option<f64> {
+    (row.state == "scored" && row.verdict.as_deref() == Some("pass") && row.trades.unwrap_or(0) > 0)
+        .then_some(row.sharpe)
+        .flatten()
+        .filter(|sharpe| sharpe.is_finite())
+}
+
+fn arena_peak(
+    arenas: &ArenaStore,
+    arena: ArenaId,
+    partition_id: i64,
+    promotions: &[Promotion],
+    night_open_ms: i64,
+) -> Result<ArenaPeak> {
+    let mut peak = ArenaPeak::default();
+    let mut note = |updated_ms: i64, sharpe: f64| {
+        if updated_ms < night_open_ms {
+            peak.prior_sharpe = Some(peak.prior_sharpe.map_or(sharpe, |old| old.max(sharpe)));
+        } else {
+            peak.tonight_sharpe = Some(peak.tonight_sharpe.map_or(sharpe, |old| old.max(sharpe)));
+        }
+    };
+    for tier in [Tier::Explore, Tier::Validate] {
+        for row in arenas.scored(partition_id, tier)? {
+            if let Some(sharpe) = passing_sharpe(&row) {
+                note(row.updated_ms, sharpe);
+            }
+        }
+    }
+    for promotion in promotions.iter().filter(|p| p.arena == arena) {
+        for tier in [Tier::Validate, Tier::Explore] {
+            if let Some(row) = arenas.latest_scored(promotion.candidate_id, tier)?
+                && let Some(sharpe) = passing_sharpe(&row)
+            {
+                note(row.updated_ms, sharpe);
+            }
+        }
+    }
+    Ok(peak)
+}
+
+/// Per-arena peak context for `goal_status`.
+pub(crate) fn goal_peaks(
+    arenas: &ArenaStore,
+    night: NaiveDate,
+) -> Result<serde_json::Map<String, Value>> {
+    let Some(day) = arenas.day(night)? else {
+        return Ok(serde_json::Map::new());
+    };
+    let promotions = arenas.promotions()?;
+    let mut out = serde_json::Map::new();
+    for arena in ArenaId::ALL {
+        let Some(partition) = arenas.active_partition(arena)? else {
+            continue;
+        };
+        let peak = arena_peak(arenas, arena, partition.id, &promotions, day.night.open_ms)?;
+        out.insert(arena.as_str().into(), peak.to_json());
+    }
+    Ok(out)
+}
+
+/// Whether every ready arena (active partition and non-zero night quota) has
+/// recorded a clean passing evaluation tonight strictly above its prior peak.
+fn goal_reached(
+    settings: &AutoresearchSettings,
+    arenas: &ArenaStore,
+    day: &ResearchDay,
+) -> Result<bool> {
+    let promotions = arenas.promotions()?;
+    let mut ready = 0u32;
+    for arena in ArenaId::ALL {
+        if !settings.arena(arena).enabled {
+            continue;
+        }
+        let Some(partition) = arenas.active_partition(arena)? else {
+            continue;
+        };
+        if day.quotas[index(arena)].explore == 0 {
+            continue;
+        }
+        ready += 1;
+        let peak = arena_peak(arenas, arena, partition.id, &promotions, day.night.open_ms)?;
+        if !peak.new_peak_tonight() {
+            return Ok(false);
+        }
+    }
+    Ok(ready > 0)
+}
+
+/// Details for one terminal research night that spent no Explore trial, or
+/// stalled after its idle goal turns. `None` for other waits.
+fn night_idle_details(c: &Config, night: NaiveDate, reason: &str) -> Result<Option<Value>> {
+    if !matches!(
+        reason,
+        "goal_turns_idle" | "plan_failed" | "infrastructure_failures"
+    ) {
+        return Ok(None);
+    }
+    let Some(arenas) = super::read_arena(c)? else {
+        return Ok(None);
+    };
+    let Some(day) = arenas.day(night)? else {
+        return Ok(None);
+    };
+    let explore = explore_spent(&day);
+    let idle = day.counters["idle_goal_turns"].as_i64().unwrap_or(0);
+    if explore > 0 && idle < MAX_IDLE_GOAL_TURNS {
+        return Ok(None);
+    }
+    Ok(Some(json!({
+        "night": night.to_string(),
+        "goal_turns": day.counters["goal_turns"].as_i64().unwrap_or(0),
+        "blocking_reason": reason,
+        "explore_trials": explore,
+        "idle_goal_turns": idle,
+    })))
+}
+
+/// Queue one `research_night_idle` notice per night, retaining the last night
+/// queued in the durable loop state. An alert store `Off` records nothing, so
+/// enabling a receiver later in the same night still delivers it.
+fn queue_night_idle_once(
+    previous: Option<&Value>,
+    night: NaiveDate,
+    details: Value,
+    state: &mut serde_json::Map<String, Value>,
+    mut queue: impl FnMut(crate::alert::Event, Value) -> Result<crate::alert::Queued>,
+) -> Result<bool> {
+    let night_text = night.to_string();
+    let previous_night = previous
+        .and_then(|state| state.get("night_idle_alerted"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if let Some(previous_night) = &previous_night {
+        state.insert("night_idle_alerted".into(), json!(previous_night));
+    }
+    if previous_night.as_deref() == Some(night_text.as_str()) {
+        return Ok(false);
+    }
+    match queue(crate::alert::Event::ResearchNightIdle, details)? {
+        crate::alert::Queued::New | crate::alert::Queued::Remembered => {
+            state.insert("night_idle_alerted".into(), json!(night_text));
+            Ok(true)
+        }
+        crate::alert::Queued::Off => Ok(false),
+    }
+}
+
 /// Advance the loop by one transition and publish its state.
 pub(crate) fn step(s: &mut Step<'_>) -> Result<StepReport> {
     let now = (s.clock)();
@@ -138,6 +311,8 @@ pub(crate) fn step(s: &mut Step<'_>) -> Result<StepReport> {
         },
     };
     let previous = store.loop_state()?;
+    let report_night = report.night;
+    let report_reason = report.reason.clone();
     let wait = super::stall::observe(
         stored_wait(previous.as_ref())?.as_ref(),
         s.last_sealed,
@@ -156,6 +331,33 @@ pub(crate) fn step(s: &mut Step<'_>) -> Result<StepReport> {
     );
     if !held.is_empty() {
         state["stall_pending"] = serde_json::to_value(&held)?;
+    }
+    if let Some(night) = previous
+        .as_ref()
+        .and_then(|previous| previous.get("night_idle_alerted"))
+        .cloned()
+    {
+        state["night_idle_alerted"] = night;
+    }
+    if let (Some(night), Some(reason)) = (report_night, report_reason.as_deref())
+        && let Some(details) = night_idle_details(s.c, night, reason)?
+        && let Some(map) = state.as_object_mut()
+    {
+        let mut queue = |event, details| {
+            crate::alert::notify(s.c.alert_webhook_file.as_deref(), event, None, details)
+                .map_err(|_| "research_night_idle_alert_unavailable".into())
+        };
+        if let Err(error) =
+            queue_night_idle_once(previous.as_ref(), night, details, map, &mut queue)
+        {
+            let reason = crate::runtime::harness::failure_reason(error.as_ref());
+            crate::runtime::diagnostics::note(
+                &s.c.directory,
+                now,
+                "failure",
+                json!({"stage":"research_night_idle_alert","reason":crate::runtime::diagnostics::code(&reason)}),
+            );
+        }
     }
     store.set_loop_state(&state)?;
     let changed = previous.as_ref().is_none_or(|previous| {
@@ -458,6 +660,15 @@ fn advance(
         });
     }
     let mut day = open_day(settings, &arenas, night, &blocked, now)?;
+    if day.stop_reason.as_deref() == Some("goal_achieved") || goal_reached(settings, &arenas, &day)?
+    {
+        if day.stop_reason.as_deref() != Some("goal_achieved") {
+            day.stop_reason = Some("goal_achieved".into());
+            day.updated_ms = now.max(day.updated_ms);
+            arenas.upsert_day(&day)?;
+        }
+        return Ok(wait("goal_achieved"));
+    }
     let failed = day.counters["failed_turns"].as_i64().unwrap_or(0);
     if failed >= i64::from(settings.max_consecutive_failures) {
         return Ok(wait("infrastructure_failures"));
@@ -634,6 +845,11 @@ fn advance(
     day.counters["failed_turns"] = json!(if ok { 0 } else { failed + 1 });
     day.counters["idle_goal_turns"] = json!(if after != before { 0 } else { idle + 1 });
     day.updated_ms = now.max(day.updated_ms);
+    if goal_reached(settings, &arenas, &day)? {
+        day.stop_reason = Some("goal_achieved".into());
+        arenas.upsert_day(&day)?;
+        return Ok(wait("goal_achieved"));
+    }
     arenas.upsert_day(&day)?;
     Ok(if ok {
         done("goal_step_finished")
@@ -748,17 +964,23 @@ fn review(
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_IDLE_GOAL_TURNS, Step, StepReport, TurnEnd, TurnPlan, TurnResult, Turns,
-        load_task_prompt, render_prompt, step,
+        ArenaPeak, MAX_IDLE_GOAL_TURNS, Step, StepReport, TurnEnd, TurnPlan, TurnResult, Turns,
+        load_task_prompt, night_idle_details, queue_night_idle_once, render_prompt, step,
     };
     use crate::runtime::agent::AgentSettings;
     use crate::runtime::autoresearch::runner::{ArenaRunner, Ran, Run};
-    use crate::runtime::autoresearch::{AutoresearchSettings, TurnKind, open, open_arena};
+    use crate::runtime::autoresearch::{
+        AutoGrant, AutoresearchSettings, TurnKind, execute_with, open, open_arena, parse_tool,
+    };
     use crate::runtime::e2e_tests::config as test_config;
     use crate::runtime::planner::PlannerConfig;
     use crate::runtime::{Config, Result};
-    use chrono::NaiveDate;
-    use nivra_core::research::ArenaId;
+    use chrono::{Datelike, NaiveDate, Weekday};
+    use nivra_core::finance::Amount;
+    use nivra_core::research::{
+        ArenaId, Evidence, Fold, GateResult, ScenarioScore, SpreadScenario, Tier,
+    };
+    use nivra_store::research_v3::{Candidate, EvaluationKey, Score, TierGrant};
     use serde_json::{Value, json};
     use std::cell::RefCell;
     use std::collections::VecDeque;
@@ -872,6 +1094,18 @@ mod tests {
         sealed_today: bool,
         last_sealed: NaiveDate,
     ) -> Result<StepReport> {
+        run_step_with_runner(c, cfg, turns, &NoRun, now, sealed_today, last_sealed)
+    }
+
+    fn run_step_with_runner(
+        c: &Config,
+        cfg: &PlannerConfig,
+        turns: &mut dyn Turns,
+        runner: &dyn ArenaRunner,
+        now: i64,
+        sealed_today: bool,
+        last_sealed: NaiveDate,
+    ) -> Result<StepReport> {
         let clock = move || now;
         step(&mut Step {
             c,
@@ -880,7 +1114,7 @@ mod tests {
             clock: &clock,
             turns,
             stop: &|| false,
-            runner: &NoRun,
+            runner,
             sealed_today,
             last_sealed,
         })
@@ -1158,6 +1392,336 @@ mod tests {
         assert_eq!(paused.reason.as_deref(), Some("infrastructure_failures"));
         assert_ne!(paused.reason.as_deref(), Some("ideas_exhausted"));
         assert_eq!(turns.seen.borrow().len(), 3);
+        Ok(())
+    }
+
+    fn pass_evidence(from: NaiveDate, days: usize, base: i64) -> Evidence {
+        let mut daily = Vec::new();
+        let mut day = from;
+        let mut i = 0i64;
+        while daily.len() < days {
+            if !matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
+                let wobble = (i % 11) - 5;
+                daily.push((day, Amount::from_integer(base + wobble * 4)));
+                i += 1;
+            }
+            day = day.succ_opt().unwrap();
+        }
+        let third = daily.len() / 3;
+        let folds = (0..3)
+            .map(|f| {
+                let rows =
+                    daily[f * third..if f == 2 { daily.len() } else { (f + 1) * third }].to_vec();
+                Fold {
+                    qualification_net_pnl: Some(
+                        rows.iter()
+                            .try_fold(Amount::ZERO, |sum, row| sum.checked_add(row.1))
+                            .unwrap(),
+                    ),
+                    max_drawdown_bps: 50,
+                    closed_trades: rows.len() as u64,
+                    open_positions: 0,
+                    daily_net_pnl: rows,
+                }
+            })
+            .collect();
+        let net = daily
+            .iter()
+            .try_fold(Amount::ZERO, |sum, row| sum.checked_add(row.1))
+            .unwrap();
+        let score = ScenarioScore {
+            net_pnl: net,
+            max_drawdown_bps: 50,
+            trades: days as u64,
+            active_sessions: days as u32,
+            failures: 0,
+        };
+        Evidence {
+            trades: days as u64,
+            active_sessions: days as u32,
+            max_drawdown_bps: 50,
+            failures: 0,
+            open_positions: 0,
+            capital: Amount::from_integer(100_000),
+            scenarios: vec![
+                (SpreadScenario::Normal, score.clone()),
+                (SpreadScenario::Double, score),
+            ],
+            daily,
+            folds,
+        }
+    }
+
+    struct PassRun;
+
+    impl ArenaRunner for PassRun {
+        fn engine_sha256(&self, _: ArenaId) -> String {
+            "pass-test-engine".into()
+        }
+        fn run(
+            &self,
+            _: &Config,
+            _: &PlannerConfig,
+            run: &Run<'_>,
+            _: &dyn Fn() -> bool,
+        ) -> Result<Ran> {
+            let (from, days) = match run.tier {
+                Tier::Explore => (run.spec.explore.from, 120),
+                Tier::Validate => (run.spec.validate[0].from, 60),
+            };
+            let base = run.params["base"].as_i64().unwrap_or(40);
+            Ok(Ran {
+                evidence: pass_evidence(from, days, base),
+                diagnostics: json!({"pass_test": true}),
+                report: Some(b"{}".to_vec()),
+                summary: json!({}),
+            })
+        }
+    }
+
+    struct EvalTurns<'a> {
+        c: &'a Config,
+        cfg: &'a PlannerConfig,
+        runner: &'a dyn ArenaRunner,
+        batches: VecDeque<Vec<ArenaId>>,
+        seen: Rc<RefCell<Vec<TurnKind>>>,
+    }
+
+    impl Turns for EvalTurns<'_> {
+        fn run(&mut self, plan: &TurnPlan) -> Result<TurnEnd> {
+            self.seen.borrow_mut().push(plan.kind);
+            if plan.kind == TurnKind::Goal
+                && let Some(arenas) = self.batches.pop_front()
+            {
+                let root = crate::runtime::workspace::ensure(
+                    &crate::runtime::workspace::WorkspaceRoot::research(self.c, self.cfg)?,
+                    self.cfg.workspace.as_ref().ok_or("workspace_missing")?,
+                )?;
+                std::fs::create_dir_all(root.join("scratch"))?;
+                std::fs::write(root.join("scratch/probe.luau"), "return {}\n")?;
+                for arena in arenas {
+                    execute_with(
+                        self.runner,
+                        self.c,
+                        self.cfg,
+                        Some(plan.grant),
+                        parse_tool(
+                            "evaluate",
+                            json!({"arena": arena, "source_path": "scratch/probe.luau",
+                                "params": json!({"base": 40}).to_string(),
+                                "parent_candidate": null, "idea_id": null}),
+                        )?,
+                        plan.cutoff_ms,
+                        &|| false,
+                    )?;
+                }
+            }
+            Ok(ok_end("done"))
+        }
+    }
+
+    #[test]
+    fn research_night_idle_alert_and_goal_achieved_peak_stop() -> Result<()> {
+        let night = day("2026-12-15");
+
+        // A failed plan night with no Explore queues one ResearchNightIdle.
+        {
+            let dir = tempfile::tempdir()?;
+            let mut c = test_config(dir.path());
+            c.session = night;
+            let cfg = test_planner(test_settings(json!({
+                "plan": {"model": {"provider": "fake", "id": "m"}},
+                "day": {"turns": 5, "variants": 30, "calls": 200, "usd": 8.0, "compute_minutes": 360},
+            })));
+            let mut turns = ScriptedTurns::new(vec![Ok(unavailable_end())]);
+            let now = ist("2026-12-15", 22, 0);
+            let report = run_step(&c, &cfg, &mut turns, now, true, night)?;
+            assert_eq!(report.state, "waiting");
+            assert_eq!(report.reason.as_deref(), Some("plan_failed"));
+            let details = night_idle_details(&c, night, "plan_failed")?
+                .expect("failed plan with no Explore is idle");
+            assert_eq!(details["night"], night.to_string());
+            assert_eq!(details["blocking_reason"], "plan_failed");
+            assert_eq!(details["explore_trials"], 0);
+
+            let mut state = serde_json::Map::new();
+            let mut fired = Vec::new();
+            assert!(queue_night_idle_once(
+                None,
+                night,
+                details.clone(),
+                &mut state,
+                |event, details| {
+                    fired.push((event, details));
+                    Ok(crate::alert::Queued::New)
+                },
+            )?);
+            assert_eq!(fired.len(), 1);
+            assert_eq!(fired[0].0, crate::alert::Event::ResearchNightIdle);
+            assert_eq!(fired[0].1["night"], night.to_string());
+            assert_eq!(state["night_idle_alerted"], night.to_string());
+            let previous = Value::Object(state);
+            let mut next = serde_json::Map::new();
+            assert!(!queue_night_idle_once(
+                Some(&previous),
+                night,
+                details,
+                &mut next,
+                |_, _| panic!("idle alert must not repeat for the same night"),
+            )?);
+            assert_eq!(next["night_idle_alerted"], previous["night_idle_alerted"]);
+            assert!(night_idle_details(&c, night, "goal_achieved")?.is_none());
+        }
+
+        // goal_achieved stops only after every ready arena beats its prior peak.
+        assert!(!ArenaPeak::default().new_peak_tonight());
+        let dir = tempfile::tempdir()?;
+        let mut c = test_config(dir.path());
+        c.session = night;
+        let cfg = test_planner(test_settings(json!({
+            "day": {"turns": 20, "variants": 30, "calls": 200, "usd": 8.0, "compute_minutes": 360},
+        })));
+        let runner = PassRun;
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let mut turns = EvalTurns {
+            c: &c,
+            cfg: &cfg,
+            runner: &runner,
+            batches: VecDeque::new(),
+            seen: seen.clone(),
+        };
+        let start = ist("2026-12-15", 22, 0);
+        let first = run_step_with_runner(&c, &cfg, &mut turns, &runner, start, true, night)?;
+        assert_eq!(first.state, "goal_step_finished", "{first:?}");
+        let opened = open_arena(&c)?.day(night)?.unwrap();
+        let ready: Vec<ArenaId> = {
+            let arenas = open_arena(&c)?;
+            ArenaId::ALL
+                .into_iter()
+                .filter(|arena| {
+                    opened.quotas[crate::runtime::autoresearch::arena::index(*arena)].explore > 0
+                        && arenas.active_partition(*arena).ok().flatten().is_some()
+                })
+                .collect()
+        };
+        assert!(
+            ready.len() >= 2,
+            "expected multiple ready arenas: {ready:?}"
+        );
+        let prior_ms = opened.night.open_ms - 1_000;
+        {
+            let lease = open(&c)?
+                .acquire_lease(
+                    crate::runtime::autoresearch::LEASE,
+                    "test",
+                    std::process::id(),
+                    start,
+                    86_400_000,
+                    &|_| true,
+                )?
+                .expect("test lease");
+            let mut arenas = open_arena(&c)?;
+            for arena in ArenaId::ALL {
+                let Some(partition) = arenas.active_partition(arena)? else {
+                    continue;
+                };
+                let source = format!("seed-source-{arena}");
+                let params = format!("seed-params-{arena}");
+                let candidate = arenas.freeze_candidate(&Candidate {
+                    arena,
+                    source_path: "seed.luau",
+                    source_sha256: &source,
+                    params_sha256: &params,
+                    parent_id: None,
+                    idea_id: None,
+                    family_hint: None,
+                    frozen_ms: prior_ms,
+                })?;
+                let engine = runner.engine_sha256(arena);
+                let key = EvaluationKey {
+                    candidate_id: candidate,
+                    partition_id: partition.id,
+                    engine_sha256: &engine,
+                    lease_generation: lease.generation,
+                };
+                let grant = TierGrant::explore(key);
+                arenas.reserve_evaluation(&grant, prior_ms)?;
+                let gate = GateResult {
+                    passed: true,
+                    reason: "passed",
+                    diagnostics: json!({}),
+                };
+                let prior_evidence = pass_evidence(partition.spec.explore.from, 120, 40);
+                let blob = json!({"evidence": prior_evidence, "diagnostics": {},
+                    "summary": {}})
+                .to_string();
+                arenas.score_evaluation(
+                    &grant,
+                    &Score {
+                        net_pnl: Amount::from_integer(10),
+                        sharpe: Some(0.0),
+                        max_drawdown_bps: 50,
+                        trades: 10,
+                        evidence_blob: &blob,
+                        result: &gate,
+                    },
+                    prior_ms,
+                )?;
+            }
+            open(&c)?.release_lease(
+                crate::runtime::autoresearch::LEASE,
+                "test",
+                lease.generation,
+            )?;
+        }
+
+        // All but one ready arena hit a new peak: the night continues.
+        let skipped = *ready.last().unwrap();
+        turns.batches.push_back(ready[..ready.len() - 1].to_vec());
+        let now = start + 60_000;
+        let partial = run_step_with_runner(&c, &cfg, &mut turns, &runner, now, true, night)?;
+        assert_eq!(partial.state, "goal_step_finished", "{partial:?}");
+        assert_ne!(partial.reason.as_deref(), Some("goal_achieved"));
+        assert_eq!(open_arena(&c)?.day(night)?.unwrap().stop_reason, None);
+        let status = execute_with(
+            &runner,
+            &c,
+            &cfg,
+            Some(AutoGrant {
+                generation: 1,
+                kind: TurnKind::Goal,
+                night,
+            }),
+            parse_tool("goal_status", json!({}))?,
+            now,
+            &|| false,
+        )?;
+        for arena in &ready {
+            let peaks = &status["peaks"][arena.as_str()];
+            assert_eq!(peaks["peak_sharpe"], 0.0, "{status}");
+            assert_eq!(peaks["new_peak_tonight"], *arena != skipped, "{status}");
+        }
+
+        // The last ready arena sets its new peak: stop cleanly and stay stopped.
+        turns.batches.push_back(vec![skipped]);
+        let finished =
+            run_step_with_runner(&c, &cfg, &mut turns, &runner, now + 60_000, true, night)?;
+        assert_eq!(finished.state, "waiting", "{finished:?}");
+        assert_eq!(finished.reason.as_deref(), Some("goal_achieved"));
+        assert_eq!(
+            open_arena(&c)?.day(night)?.unwrap().stop_reason.as_deref(),
+            Some("goal_achieved")
+        );
+        let turns_run = seen.borrow().len();
+        let repeat =
+            run_step_with_runner(&c, &cfg, &mut turns, &runner, now + 120_000, true, night)?;
+        assert_eq!(repeat.state, "waiting");
+        assert_eq!(repeat.reason.as_deref(), Some("goal_achieved"));
+        assert_eq!(
+            seen.borrow().len(),
+            turns_run,
+            "goal_achieved is terminal for the night"
+        );
         Ok(())
     }
 }

@@ -17,13 +17,14 @@ use crate::runtime::{
 use chrono::Datelike;
 use nivra_core::{
     book::SessionSlot,
-    research::{ArenaId, SpreadScenario, Tier, weekly_lower_bound},
+    research::{ArenaId, Evidence, Gates, SpreadScenario, Tier, validate_gate, weekly_lower_bound},
 };
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
+    process::Command,
     time::Instant,
 };
 
@@ -38,6 +39,68 @@ pub struct Args {
     /// Skip the real-DB Validate + Library registration checks (run partition check only).
     #[arg(long, default_value_t = false)]
     pub partitions_only: bool,
+    /// Allow a shipped baseline to report zero trades without failing the smoke run.
+    #[arg(long, default_value_t = false)]
+    pub allow_zero_trades: bool,
+}
+
+/// The git revision and dirty flag the smoke ran from, for the report.
+fn git_revision() -> (String, bool) {
+    let head = Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "unknown".into());
+    let dirty = Command::new("git")
+        .args(["status", "--porcelain", "--untracked-files=no"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .is_some_and(|out| !out.stdout.is_empty());
+    (head, dirty)
+}
+
+/// Fail the smoke infrastructure check when a shipped baseline made no
+/// trades, unless explicitly allowed for a deliberately quiet snapshot.
+fn check_baseline_trades(arena: ArenaId, trades: u64, allow_zero_trades: bool) -> Result<()> {
+    if trades == 0 && !allow_zero_trades {
+        return Err(format!("qa_zero_trade_baseline:{arena}").into());
+    }
+    Ok(())
+}
+
+/// Structured validation-gate outcome for one baseline run. A negative
+/// bootstrap lower bound is a promotion-gate failure, not an infrastructure
+/// smoke failure, so callers report it without aborting the harness.
+fn validation_gate(evidence: &Evidence, gates: &Gates, alpha: f64) -> (bool, &'static str) {
+    let gate = validate_gate(evidence, evidence, None, alpha, gates);
+    (gate.passed, gate.reason)
+}
+
+fn report_document(
+    elapsed_ms: u128,
+    run_dir: &Path,
+    checks: &serde_json::Map<String, Value>,
+    git_head: &str,
+    git_dirty: bool,
+    promotion_gates_passed: Option<bool>,
+) -> Value {
+    let mut report = json!({
+        "status": "passed",
+        "git_head": git_head,
+        "git_dirty": git_dirty,
+        "elapsed_ms": elapsed_ms,
+        "run_dir": run_dir,
+        "checks": checks,
+    });
+    if let Some(passed) = promotion_gates_passed {
+        report["promotion_gates_passed"] = json!(passed);
+    }
+    report
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
@@ -117,6 +180,7 @@ fn qa_author(c: &Config, label: &str) -> Author {
 pub fn run(args: &Args) -> Result<()> {
     let started = Instant::now();
     let now = crate::runtime::millis();
+    let (git_head, git_dirty) = git_revision();
     let qa_dir = fs::canonicalize(&args.qa_dir)
         .map_err(|_| "qa_dir_missing (run scripts/qa-sync.sh first)")?;
     let run_dir = qa_dir.join("runs").join(format!("smoke-{now}"));
@@ -187,6 +251,7 @@ pub fn run(args: &Args) -> Result<()> {
         json!({"status": "ok", "ms": partitions_ms, "arenas": partition_summary}),
     );
 
+    let mut promotion_gates_passed: Option<bool> = None;
     if !args.partitions_only {
         let library = Library::at(strategy_library::root(&c)?);
 
@@ -213,6 +278,11 @@ pub fn run(args: &Args) -> Result<()> {
             },
             &stop,
         )?;
+        check_baseline_trades(
+            ArenaId::CashSwing,
+            swing_ran.evidence.trades,
+            args.allow_zero_trades,
+        )?;
         let swing_normal = swing_ran
             .evidence
             .scenario(SpreadScenario::Normal)
@@ -227,8 +297,12 @@ pub fn run(args: &Args) -> Result<()> {
             .iter()
             .map(|(d, v)| (*d, v.to_f64()))
             .collect();
-        let swing_lb = weekly_lower_bound(&swing_daily, swing_g.alpha(swing_p.look_budget)?)
+        let swing_alpha = swing_g.alpha(swing_p.look_budget)?;
+        let swing_lb = weekly_lower_bound(&swing_daily, swing_alpha)
             .ok_or("qa_swing_bootstrap_unavailable")?;
+        let (swing_gate_passed, swing_gate_reason) =
+            validation_gate(&swing_ran.evidence, &swing_g, swing_alpha);
+        promotion_gates_passed = Some(swing_gate_passed);
         let swing_report = swing_ran
             .report
             .as_deref()
@@ -262,6 +336,8 @@ pub fn run(args: &Args) -> Result<()> {
                 "double_pnl": swing_double.net_pnl,
                 "max_drawdown_bps": swing_ran.evidence.max_drawdown_bps,
                 "weekly_lower_bound": swing_lb,
+                "gate_passed": swing_gate_passed,
+                "gate_reason": swing_gate_reason,
                 "registered_id": swing_entry.strategy_id,
             }),
         );
@@ -289,6 +365,11 @@ pub fn run(args: &Args) -> Result<()> {
             },
             &stop,
         )?;
+        check_baseline_trades(
+            ArenaId::CashIntraday,
+            intra_ran.evidence.trades,
+            args.allow_zero_trades,
+        )?;
         let intra_normal = intra_ran
             .evidence
             .scenario(SpreadScenario::Normal)
@@ -312,8 +393,14 @@ pub fn run(args: &Args) -> Result<()> {
             .iter()
             .map(|(d, v)| (*d, v.to_f64()))
             .collect();
-        let intra_lb = weekly_lower_bound(&intra_daily, intra_g.alpha(intra_p.look_budget)?)
+        let intra_alpha = intra_g.alpha(intra_p.look_budget)?;
+        let intra_lb = weekly_lower_bound(&intra_daily, intra_alpha)
             .ok_or("qa_intraday_bootstrap_unavailable")?;
+        let (intra_gate_passed, intra_gate_reason) =
+            validation_gate(&intra_ran.evidence, &intra_g, intra_alpha);
+        if let Some(passed) = promotion_gates_passed.as_mut() {
+            *passed &= intra_gate_passed;
+        }
         let intra_report = intra_ran
             .report
             .as_deref()
@@ -358,6 +445,8 @@ pub fn run(args: &Args) -> Result<()> {
                 "double_pnl": intra_double.net_pnl,
                 "max_drawdown_bps": intra_ran.evidence.max_drawdown_bps,
                 "weekly_lower_bound": intra_lb,
+                "gate_passed": intra_gate_passed,
+                "gate_reason": intra_gate_reason,
                 "registered_id": intra_id,
                 "mode": intra_ran.diagnostics.get("mode"),
             }),
@@ -386,6 +475,11 @@ pub fn run(args: &Args) -> Result<()> {
             },
             &stop,
         )?;
+        check_baseline_trades(
+            ArenaId::OptionsOpen,
+            opt_ran.evidence.trades,
+            args.allow_zero_trades,
+        )?;
         let opt_normal = opt_ran
             .evidence
             .scenario(SpreadScenario::Normal)
@@ -408,8 +502,14 @@ pub fn run(args: &Args) -> Result<()> {
             .iter()
             .map(|(d, v)| (*d, v.to_f64()))
             .collect();
-        let opt_lb = weekly_lower_bound(&opt_daily, opt_g.alpha(opt_p.look_budget)?)
-            .ok_or("qa_options_bootstrap_unavailable")?;
+        let opt_alpha = opt_g.alpha(opt_p.look_budget)?;
+        let opt_lb =
+            weekly_lower_bound(&opt_daily, opt_alpha).ok_or("qa_options_bootstrap_unavailable")?;
+        let (opt_gate_passed, opt_gate_reason) =
+            validation_gate(&opt_ran.evidence, &opt_g, opt_alpha);
+        if let Some(passed) = promotion_gates_passed.as_mut() {
+            *passed &= opt_gate_passed;
+        }
         let opt_report = opt_ran
             .report
             .as_deref()
@@ -450,17 +550,21 @@ pub fn run(args: &Args) -> Result<()> {
                 "historical_double_pnl": opt_hist_double.net_pnl,
                 "max_drawdown_bps": opt_ran.evidence.max_drawdown_bps,
                 "weekly_lower_bound": opt_lb,
+                "gate_passed": opt_gate_passed,
+                "gate_reason": opt_gate_reason,
                 "registered_id": opt_entry.strategy_id,
             }),
         );
     }
 
-    let report = json!({
-        "status": "passed",
-        "elapsed_ms": started.elapsed().as_millis(),
-        "run_dir": run_dir,
-        "checks": checks,
-    });
+    let report = report_document(
+        started.elapsed().as_millis(),
+        &run_dir,
+        &checks,
+        &git_head,
+        git_dirty,
+        promotion_gates_passed,
+    );
     let out_path = args
         .output
         .clone()
@@ -470,4 +574,63 @@ pub fn run(args: &Args) -> Result<()> {
     let _ = fs::remove_dir_all(&run_dir);
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+    use nivra_core::finance::Amount;
+
+    #[test]
+    fn zero_trade_gate_and_revision_report_fields_are_reported() {
+        let (head, dirty) = git_revision();
+        assert!(!head.is_empty());
+        assert_eq!(head.trim(), head);
+        assert!(check_baseline_trades(ArenaId::CashIntraday, 0, false).is_err());
+        assert!(check_baseline_trades(ArenaId::CashIntraday, 0, true).is_ok());
+        assert!(check_baseline_trades(ArenaId::CashIntraday, 1, false).is_ok());
+
+        let day = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let evidence = Evidence {
+            daily: vec![
+                (day, Amount::from_integer(10)),
+                (day.succ_opt().unwrap(), Amount::from_integer(20)),
+            ],
+            folds: Vec::new(),
+            trades: 0,
+            active_sessions: 0,
+            max_drawdown_bps: 0,
+            failures: 0,
+            open_positions: 0,
+            capital: Amount::from_integer(100_000),
+            scenarios: Vec::new(),
+        };
+        let gates = Gates::default();
+        let (passed, reason) = validation_gate(&evidence, &gates, 0.05);
+        assert!(!passed);
+        assert_eq!(reason, "insufficient_activity");
+
+        let mut checks = serde_json::Map::new();
+        checks.insert(
+            "cash_intraday_validate".into(),
+            json!({"status":"ok","gate_passed":passed,"gate_reason":reason}),
+        );
+        let report = report_document(
+            12,
+            Path::new("/tmp/qa-run"),
+            &checks,
+            &head,
+            dirty,
+            Some(false),
+        );
+        assert_eq!(report["status"], "passed");
+        assert_eq!(report["git_head"], head);
+        assert_eq!(report["git_dirty"], dirty);
+        assert_eq!(report["promotion_gates_passed"], false);
+        assert_eq!(
+            report["checks"]["cash_intraday_validate"]["gate_reason"],
+            "insufficient_activity"
+        );
+    }
 }

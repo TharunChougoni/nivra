@@ -284,26 +284,33 @@ change of state or reason is also appended to
 `SESSIONS_ROOT/research/loop.ndjson`, so you can read why the loop waited or
 failed overnight.
 
-**The night's funnel.** `research_funnel` in `research.sqlite` keeps one row
-per research night, named by the sealed session that opened it, so a weekend
-folds into Friday's night: goal turns, backtests by kind (`bars`,
-`quote_replay`, `minute`, `option`), verdicts (scored experiments and graded
-option backtests), registrations (new options and swing library versions),
-runnable library versions per sleeve after the last step that did work, the
-plan step's outcome and the first blocking reason. A blocking reason is the
-first refused backtest (for example `research_finalist_frozen` or
-`waiting_for_unseen_quote_tape`) or the first wait the schedule does not
-explain (for example `waiting_for_tape`, `trial_allowance_spent`,
-`swing_registration_failed` or `research_model_unavailable`). Only turns of the
-loop count; a research request during the day counts toward no night.
-`nivra research-loop status` and the dashboard show tonight's row and the six
-nights before it as `funnel`.
+**The research day.** `research_day` in `research.sqlite` keeps one row per
+research night, named by the IST date of `now - stop_minute`: its quotas, plan
+state and blob, re-plan count, `stop_reason`, and counters for goal turns,
+failed turns, idle goal turns, blocked arenas and Explore trials. Only turns of
+the loop count; a research request during the day counts toward no night.
+`nivra research-loop status` and the dashboard show the latest day's row.
 
-**No-progress notice.** Once a night has ended, a night whose goal turns ran
-no backtest of any kind and registered nothing sends one
-`research_night_idle` alert through `alert_webhook_file`. Ideas and findings
-are not progress: a turn can record findings about the research record all
-night.
+**No-progress notice.** When a research night enters a terminal wait without
+Explore work — `goal_turns_idle`, `plan_failed` before any Explore trial, or
+`infrastructure_failures` before any Explore trial, or a night whose idle goal
+turns reached the configured stop — the step queues one `research_night_idle`
+alert through `alert_webhook_file`. Its details name the night, goal turns,
+blocking reason, Explore trials and idle goal turns. The loop's durable state
+remembers the night and the alert store also dedupes by night, so polling the
+same wait never repeats the notice. Ideas and findings are not progress: a
+turn can record findings about the research record all night.
+
+**Goal stop.** `goal_status` includes per-arena `peaks`: `peak_sharpe` is the
+best clean passing Explore or Validate Sharpe before tonight opened (`null`
+before one exists), `tonight_peak_sharpe` is tonight's best, and
+`new_peak_tonight` says whether tonight strictly beat the prior peak. Ready
+arenas have an active partition and a non-zero Explore quota tonight. Once
+every ready arena has recorded a clean passing Explore or Validate candidate
+that sets a new peak tonight, the coordinator persists
+`stop_reason: "goal_achieved"` on `research_day` and waits with
+`goal_achieved`, ending the night cleanly instead of spending leftover quota.
+If even one ready arena has not set a new peak, the loop continues normally.
 
 **Stall notice.** An enabled loop that waits through two eligible nights
 without advancing sends one `research_loop_stall` alert through the same
