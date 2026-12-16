@@ -46,7 +46,7 @@ local function manage(obs)
     local gain = q.bid_paise / pos.entry_paise - 1
     peak = math.max(peak, gain)
     local arm = pnum(p, "profit_lock_arm_bps", 1500) / 10000
-    local giveback = pnum(p, "profit_lock_giveback_bps", 800) / 10000
+    local giveback = pnum(p, "profit_lock_giveback_bps", 1600) / 10000
     local floor_min = pnum(p, "profit_lock_floor_bps", 500) / 10000
     if peak >= arm and gain <= math.max(floor_min, peak - giveback) then
         local price = nivra.adjust_tick_paise(q.bid_paise, -80, inst.tick_paise, "down")
