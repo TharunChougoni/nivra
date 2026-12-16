@@ -79,6 +79,7 @@ pub(super) fn config(dir: &Path) -> Config {
         previous_session: "2026-10-15".parse().unwrap(),
         calendar_source: "NSE/CMTR/71775".into(),
         calendar_file: None,
+        calendar_files: Vec::new(),
         directory: dir.to_owned(),
         sessions_root: Some(dir.join("sessions")),
         daily_history_sessions: 21,

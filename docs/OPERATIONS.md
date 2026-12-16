@@ -164,14 +164,22 @@ Budget Sunday (2026-02-01) and Diwali Muhurat (2026-11-08) as special sessions
 and treats 2026-01-15 as a holiday. A date outside the loaded calendar refuses
 at startup with `calendar_coverage_missing`.
 
+A verified later year is layered over the compiled calendar instead of
+replacing it, so installing a 2027 file keeps 2026 dates covered through
+year-end rollover and extends the range to the end of 2027. Set
+`calendar_source` and `calendar_file` (or `calendar_files` to stack several
+annual files) to install verified years without a release: no 2027 NSE dates
+ship until the exchange publishes that circular.
+[configuration](../packaging/rust/CONFIGURATION.md#exchange-calendar).
+
 The controller queues `calendar_coverage_expiring` once, 30 days before the
 covered end, and `calendar_coverage_expired` once after it. Both notices name
 the coverage end and the circular, and neither is repeated for the same loaded
 calendar, so the deadline arrives as one alert per calendar instead of a
-refused rollover. A restart after the covered end still refuses until the next
-year is installed. Set `calendar_source` and `calendar_file` to install a
-verified year without a release:
-[configuration](../packaging/rust/CONFIGURATION.md#exchange-calendar).
+refused rollover. `nivra preflight` and `nivra planner config-check` print the
+same `calendar_coverage_expiring` or `calendar_coverage_expired` code inside
+that horizon. A restart after the covered end still refuses until the next
+year is installed.
 
 | Time | What the controller does |
 | --- | --- |

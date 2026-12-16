@@ -29,6 +29,7 @@ pub enum MarketError {
     InvalidContinuousSession,
     InvalidCalendar,
     CalendarCoverageMissing,
+    CalendarCoverageGap,
 }
 
 impl fmt::Display for MarketError {
@@ -40,6 +41,7 @@ impl fmt::Display for MarketError {
             Self::InvalidContinuousSession => "invalid_continuous_session",
             Self::InvalidCalendar => "invalid_calendar_contract",
             Self::CalendarCoverageMissing => "calendar_coverage_missing",
+            Self::CalendarCoverageGap => "calendar_coverage_gap",
         })
     }
 }
@@ -723,5 +725,125 @@ impl Calendar {
         Ok(self
             .hours(now.ist_date())?
             .is_some_and(|(opening, closing)| opening <= time && time < closing))
+    }
+
+    /// Overlay another verified calendar onto this one. Ranges must overlap or
+    /// touch with no uncovered day between them; the result covers the union.
+    /// The overlay owns holidays and special sessions on every date it covers,
+    /// including clearing a base holiday that the overlay treats as a session.
+    /// The later-covered calendar names the merged source.
+    pub fn merge(&self, overlay: &Calendar) -> Result<Calendar, MarketError> {
+        let (earlier_to, later_from) = if self.0.valid_from <= overlay.0.valid_from {
+            (self.0.valid_to, overlay.0.valid_from)
+        } else {
+            (overlay.0.valid_to, self.0.valid_from)
+        };
+        let next_day = earlier_to
+            .naive_date()
+            .succ_opt()
+            .ok_or(MarketError::InvalidCalendar)?;
+        if later_from.naive_date() > next_day {
+            return Err(MarketError::CalendarCoverageGap);
+        }
+        let valid_from = self.0.valid_from.min(overlay.0.valid_from);
+        let valid_to = self.0.valid_to.max(overlay.0.valid_to);
+        let in_overlay =
+            |day: &ExchangeDate| *day >= overlay.0.valid_from && *day <= overlay.0.valid_to;
+        let holidays = self
+            .0
+            .holidays
+            .iter()
+            .filter(|day| !in_overlay(day))
+            .chain(overlay.0.holidays.iter())
+            .copied()
+            .collect();
+        let special = self
+            .0
+            .special
+            .iter()
+            .filter(|(day, _)| !in_overlay(day))
+            .chain(overlay.0.special.iter())
+            .map(|(day, hours)| (*day, *hours))
+            .collect();
+        let overlay_is_later = overlay.0.valid_to >= self.0.valid_to;
+        let (source, continuous_session) = if overlay_is_later {
+            (
+                overlay.0.source.clone(),
+                overlay
+                    .0
+                    .continuous_session
+                    .clone()
+                    .or_else(|| self.0.continuous_session.clone()),
+            )
+        } else {
+            (
+                self.0.source.clone(),
+                self.0
+                    .continuous_session
+                    .clone()
+                    .or_else(|| overlay.0.continuous_session.clone()),
+            )
+        };
+        Self::try_from(CalendarFields {
+            source,
+            valid_from,
+            valid_to,
+            holidays,
+            special,
+            synthetic: self.0.synthetic || overlay.0.synthetic,
+            continuous_session,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn calendar(value: serde_json::Value) -> Calendar {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn day(text: &str) -> ExchangeDate {
+        ExchangeDate::parse(text).unwrap()
+    }
+
+    #[test]
+    fn calendar_merge_preserves_both_years_and_refuses_a_coverage_gap() {
+        let base = calendar(serde_json::json!({
+            "source":"NSE/CMTR/90001", "valid_from":"2026-01-01", "valid_to":"2026-12-31",
+            "holidays":["2026-01-15"], "special":{}, "synthetic":false
+        }));
+        // Fixture dates in memory: never shipped calendar data and no claim
+        // about a real NSE holiday.
+        let overlay = calendar(serde_json::json!({
+            "source":"NSE/CMTR/90002", "valid_from":"2027-01-01", "valid_to":"2027-12-31",
+            "holidays":["2027-02-15"], "special":{}, "synthetic":false
+        }));
+        let merged = base.merge(&overlay).unwrap();
+        assert_eq!(merged.valid_from().to_string(), "2026-01-01");
+        assert_eq!(merged.valid_to().to_string(), "2027-12-31");
+        assert_eq!(merged.source(), "NSE/CMTR/90002");
+        assert!(merged.hours(day("2026-12-31")).unwrap().is_some());
+        assert!(merged.hours(day("2027-01-04")).unwrap().is_some());
+        assert!(merged.hours(day("2027-02-15")).unwrap().is_none());
+        assert!(merged.hours(day("2026-01-15")).unwrap().is_none());
+        // Overlap prefers the overlay, clearing a base holiday it treats as a session.
+        let corrected = calendar(serde_json::json!({
+            "source":"NSE/CMTR/90003", "valid_from":"2026-01-01", "valid_to":"2026-01-31",
+            "holidays":[], "special":{}, "synthetic":false
+        }));
+        let corrected = base.merge(&corrected).unwrap();
+        assert!(corrected.hours(day("2026-01-15")).unwrap().is_some());
+        assert!(corrected.hours(day("2026-12-31")).unwrap().is_some());
+        // A missing year is a gap, not an implicit forecast.
+        let disjoint = calendar(serde_json::json!({
+            "source":"NSE/CMTR/90004", "valid_from":"2028-01-01", "valid_to":"2028-12-31",
+            "holidays":[], "special":{}, "synthetic":false
+        }));
+        assert_eq!(
+            base.merge(&disjoint).unwrap_err(),
+            MarketError::CalendarCoverageGap
+        );
     }
 }

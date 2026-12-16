@@ -482,6 +482,9 @@ pub struct Config {
     /// Omitted, the compiled year applies.
     #[serde(default, skip_serializing)]
     pub calendar_file: Option<PathBuf>,
+    /// Additional reviewed calendar files stacked in calendar order.
+    #[serde(default, skip_serializing)]
+    pub calendar_files: Vec<PathBuf>,
     pub directory: PathBuf,
     #[serde(default, skip_serializing)]
     pub sessions_root: Option<PathBuf>,
@@ -538,18 +541,163 @@ pub(crate) fn default_low_disk_free_percent() -> u8 {
 pub(crate) fn default_low_disk_free_mb() -> u64 {
     2048
 }
+fn embedded_calendar() -> Result<nivra_core::market::Calendar> {
+    Ok(serde_json::from_str(include_str!(
+        "nse-calendar-2026.json"
+    ))?)
+}
+
+fn read_calendar_file(path: &Path) -> Result<nivra_core::market::Calendar> {
+    let bytes = crate::read_bounded(path, CALENDAR_FILE_MAX_BYTES)
+        .map_err(|_| Fail::new("calendar_file_unreadable"))?;
+    let calendar: nivra_core::market::Calendar =
+        serde_json::from_slice(&bytes).map_err(|_| Fail::new("calendar_file_invalid"))?;
+    if !nse_circular(calendar.source()) {
+        return Err(Fail::new("calendar_source_invalid").into());
+    }
+    Ok(calendar)
+}
+
+fn load_calendar(
+    calendar_file: Option<&Path>,
+    calendar_files: &[PathBuf],
+) -> Result<nivra_core::market::Calendar> {
+    let mut calendar = embedded_calendar()?;
+    let mut overlays = Vec::new();
+    if let Some(path) = calendar_file {
+        overlays.push(read_calendar_file(path)?);
+    }
+    for path in calendar_files {
+        overlays.push(read_calendar_file(path)?);
+    }
+    overlays.sort_by_key(|overlay| (overlay.valid_from(), overlay.valid_to()));
+    for overlay in overlays {
+        calendar = calendar.merge(&overlay)?;
+    }
+    Ok(calendar)
+}
+
+fn verified_calendar_for(
+    calendar_source: &str,
+    calendar_file: Option<&Path>,
+    calendar_files: &[PathBuf],
+) -> Result<nivra_core::market::Calendar> {
+    if !nse_circular(calendar_source) {
+        return Err(Fail::new("calendar_source_invalid").into());
+    }
+    if calendar_file.is_some_and(|file| !file.is_absolute())
+        || calendar_files.iter().any(|file| !file.is_absolute())
+    {
+        return Err(Fail::new("calendar_file_not_absolute").into());
+    }
+    let calendar = load_calendar(calendar_file, calendar_files)?;
+    if calendar.synthetic() {
+        return Err(Fail::new("calendar_file_synthetic").into());
+    }
+    if calendar.source() != calendar_source {
+        return Err(Fail::new("calendar_source_mismatch").into());
+    }
+    Ok(calendar)
+}
+
+fn calendar_coverage(
+    calendar: &nivra_core::market::Calendar,
+    session: NaiveDate,
+    previous_session: NaiveDate,
+    today: NaiveDate,
+) -> Result<CalendarCoverage> {
+    let from = calendar.valid_from();
+    let to = calendar.valid_to();
+    let today_exchange = nivra_core::time::ExchangeDate::parse(&today.to_string())?;
+    let requested = nivra_core::time::ExchangeDate::parse(&session.to_string())?;
+    let historical = nivra_core::time::ExchangeDate::parse(&previous_session.to_string())?;
+    let to_date = NaiveDate::parse_from_str(&to.to_string(), "%Y-%m-%d")?;
+    let days_remaining = to_date.signed_duration_since(today).num_days();
+    Ok(CalendarCoverage {
+        source: calendar.source().to_owned(),
+        covered_from: from.to_string(),
+        covered_to: to.to_string(),
+        current_operational_date: today.to_string(),
+        covered: today_exchange >= from && today_exchange <= to,
+        requested_session: session.to_string(),
+        requested_session_covered: requested >= from && requested <= to,
+        historical_session: previous_session.to_string(),
+        historical_session_covered: historical >= from && historical <= to,
+        days_remaining,
+        expiring: (0..=CALENDAR_EXPIRY_WARNING_DAYS).contains(&days_remaining),
+        expired: days_remaining < 0,
+        expiry_warning_days: CALENDAR_EXPIRY_WARNING_DAYS,
+        expiry_warning_basis: "operator_chosen_default_not_exchange_guarantee",
+        update_prerequisite: "verified_exchange_calendar_update_required",
+    })
+}
+
+fn calendar_expiry_warning(coverage: &CalendarCoverage) -> Option<String> {
+    let code = if coverage.expired {
+        "calendar_coverage_expired"
+    } else if coverage.expiring {
+        "calendar_coverage_expiring"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{code} source={} covered_to={} days_remaining={}",
+        coverage.source, coverage.covered_to, coverage.days_remaining
+    ))
+}
+
+#[derive(Deserialize)]
+struct PreflightCalendar {
+    #[serde(default)]
+    session: Option<NaiveDate>,
+    #[serde(default)]
+    previous_session: Option<NaiveDate>,
+    #[serde(default)]
+    calendar_source: Option<String>,
+    #[serde(default)]
+    calendar_file: Option<PathBuf>,
+    #[serde(default)]
+    calendar_files: Vec<PathBuf>,
+}
+
+/// Calendar coverage from only the calendar fields of a paper config file,
+/// for offline preflight commands that do not load the full config.
+pub fn preflight_calendar_coverage(
+    path: &Path,
+) -> std::result::Result<Option<CalendarCoverage>, String> {
+    let bytes =
+        crate::read_bounded(path, CONFIG_MAX_BYTES).map_err(|_| "config_unreadable".to_owned())?;
+    let fields: PreflightCalendar =
+        serde_json::from_slice(&bytes).map_err(|_| "config_invalid".to_owned())?;
+    let (Some(session), Some(previous_session), Some(calendar_source)) = (
+        fields.session,
+        fields.previous_session,
+        fields.calendar_source,
+    ) else {
+        return Ok(None);
+    };
+    let calendar = verified_calendar_for(
+        &calendar_source,
+        fields.calendar_file.as_deref(),
+        &fields.calendar_files,
+    )
+    .map_err(|error| failure_code(error.as_ref()))?;
+    calendar_coverage(
+        &calendar,
+        session,
+        previous_session,
+        local(millis()).date_naive(),
+    )
+    .map(Some)
+    .map_err(|error| failure_code(error.as_ref()))
+}
+
 impl Config {
-    /// The verified exchange calendar: the file the operator installed for a
-    /// year this binary does not compile in, otherwise the compiled year.
+    /// The verified exchange calendar: the compiled year with any reviewed
+    /// calendar files stacked over it. Adjacent annual files merge into one
+    /// continuous range; an installed file spanning the compiled year wins.
     fn verified_calendar(&self) -> Result<nivra_core::market::Calendar> {
-        let Some(path) = &self.calendar_file else {
-            return Ok(serde_json::from_str(include_str!(
-                "nse-calendar-2026.json"
-            ))?);
-        };
-        let bytes = crate::read_bounded(path, CALENDAR_FILE_MAX_BYTES)
-            .map_err(|_| Fail::new("calendar_file_unreadable"))?;
-        Ok(serde_json::from_slice(&bytes).map_err(|_| Fail::new("calendar_file_invalid"))?)
+        load_calendar(self.calendar_file.as_deref(), &self.calendar_files)
     }
     pub(crate) fn calendar(&self) -> Result<nivra_core::market::Calendar> {
         self.calendar_at(local(millis()).date_naive())
@@ -561,30 +709,7 @@ impl Config {
     }
     pub(crate) fn calendar_coverage_at(&self, today: NaiveDate) -> Result<CalendarCoverage> {
         let calendar = self.verified_calendar()?;
-        let from = calendar.valid_from();
-        let to = calendar.valid_to();
-        let today_exchange = nivra_core::time::ExchangeDate::parse(&today.to_string())?;
-        let requested = nivra_core::time::ExchangeDate::parse(&self.session.to_string())?;
-        let historical = nivra_core::time::ExchangeDate::parse(&self.previous_session.to_string())?;
-        let to_date = NaiveDate::parse_from_str(&to.to_string(), "%Y-%m-%d")?;
-        let days_remaining = to_date.signed_duration_since(today).num_days();
-        Ok(CalendarCoverage {
-            source: calendar.source().to_owned(),
-            covered_from: from.to_string(),
-            covered_to: to.to_string(),
-            current_operational_date: today.to_string(),
-            covered: today_exchange >= from && today_exchange <= to,
-            requested_session: self.session.to_string(),
-            requested_session_covered: requested >= from && requested <= to,
-            historical_session: self.previous_session.to_string(),
-            historical_session_covered: historical >= from && historical <= to,
-            days_remaining,
-            expiring: (0..=CALENDAR_EXPIRY_WARNING_DAYS).contains(&days_remaining),
-            expired: days_remaining < 0,
-            expiry_warning_days: CALENDAR_EXPIRY_WARNING_DAYS,
-            expiry_warning_basis: "operator_chosen_default_not_exchange_guarantee",
-            update_prerequisite: "verified_exchange_calendar_update_required",
-        })
+        calendar_coverage(&calendar, self.session, self.previous_session, today)
     }
     pub(crate) fn is_trading_day(&self, day: NaiveDate) -> Result<bool> {
         Ok(self
@@ -634,8 +759,21 @@ impl Config {
     }
 
     /// The inline planner, validated. `None` when the config names none.
+    /// Loading a configured planner also warns when the verified calendar is
+    /// inside its expiry horizon, so `config-check` and startup surface it.
     pub(crate) fn planner(&self) -> Result<Option<super::planner::PlannerConfig>> {
         if let Some(planner) = &self.planner {
+            if let Ok(calendar) = self.verified_calendar()
+                && let Ok(coverage) = calendar_coverage(
+                    &calendar,
+                    self.session,
+                    self.previous_session,
+                    local(millis()).date_naive(),
+                )
+                && let Some(warning) = calendar_expiry_warning(&coverage)
+            {
+                eprintln!("{warning}");
+            }
             planner.validate()?;
         }
         Ok(self.planner.clone())
@@ -774,26 +912,15 @@ impl Config {
         {
             return Err("paper_cost_transition_invalid".into());
         }
-        // Holidays come from one reviewed exchange circular and nothing else.
-        // The config names it; the loaded record must be that same circular, so
-        // an installed file can never claim dates nobody verified.
-        if !nse_circular(&self.calendar_source) {
-            return Err(Fail::new("calendar_source_invalid").into());
-        }
-        if self
-            .calendar_file
-            .as_ref()
-            .is_some_and(|file| !file.is_absolute())
-        {
-            return Err(Fail::new("calendar_file_not_absolute").into());
-        }
-        let calendar = self.verified_calendar()?;
-        if calendar.synthetic() {
-            return Err(Fail::new("calendar_file_synthetic").into());
-        }
-        if calendar.source() != self.calendar_source {
-            return Err(Fail::new("calendar_source_mismatch").into());
-        }
+        // Holidays come from reviewed exchange circulars and nothing else.
+        // Every installed record carries a circular, and the newest loaded
+        // record is the configured circular, so no file can claim dates nobody
+        // verified.
+        verified_calendar_for(
+            &self.calendar_source,
+            self.calendar_file.as_deref(),
+            &self.calendar_files,
+        )?;
         // Preserve account authority while accepting configured session dates.
         if self.model_readiness_check_interval_ms <= 0
             || self.history_preparation_check_interval_ms <= 0
@@ -820,4 +947,77 @@ fn nse_circular(source: &str) -> bool {
     source.strip_prefix("NSE/CMTR/").is_some_and(|digits| {
         (1..=8).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn calendar_file_overlays_compiled_year_and_stacks_more_years() {
+        let dir = tempfile::tempdir().unwrap();
+        let y2027 = dir.path().join("nse-calendar-2027.json");
+        let y2028 = dir.path().join("nse-calendar-2028.json");
+        // Fixture dates in temporary files: never shipped calendar data and
+        // makes no claim about a real NSE holiday.
+        std::fs::write(
+            &y2027,
+            br#"{"source":"NSE/CMTR/90001","valid_from":"2027-01-01","valid_to":"2027-12-31","holidays":["2027-02-15"],"special":{},"synthetic":false}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &y2028,
+            br#"{"source":"NSE/CMTR/90002","valid_from":"2028-01-01","valid_to":"2028-12-31","holidays":[],"special":{},"synthetic":false}"#,
+        )
+        .unwrap();
+        let mut c = super::super::e2e_tests::config(dir.path());
+        c.calendar_file = Some(y2027.clone());
+        c.calendar_source = "NSE/CMTR/90001".into();
+        c.validate().unwrap();
+        assert!(c.is_trading_day("2026-12-31".parse().unwrap()).unwrap());
+        assert!(c.is_trading_day("2027-01-04".parse().unwrap()).unwrap());
+        let mut rolling = c.clone();
+        rolling.session = "2027-01-04".parse().unwrap();
+        rolling.previous_session = "2026-12-31".parse().unwrap();
+        rolling.validate().unwrap();
+        assert_eq!(
+            rolling
+                .next_sessions("2026-12-31".parse().unwrap())
+                .unwrap()
+                .0,
+            "2027-01-04".parse().unwrap()
+        );
+        let coverage = rolling
+            .calendar_coverage_at("2026-12-30".parse().unwrap())
+            .unwrap();
+        assert_eq!(coverage.source, "NSE/CMTR/90001");
+        assert_eq!(coverage.covered_from, "2026-01-01");
+        assert_eq!(coverage.covered_to, "2027-12-31");
+        assert!(!coverage.expiring);
+        // Multiple annual files stack chronologically; the newest circular
+        // names the merged calendar.
+        c.calendar_file = None;
+        c.calendar_files = vec![y2028.clone(), y2027];
+        c.calendar_source = "NSE/CMTR/90002".into();
+        c.validate().unwrap();
+        assert!(c.is_trading_day("2026-12-31".parse().unwrap()).unwrap());
+        assert!(c.is_trading_day("2028-01-04".parse().unwrap()).unwrap());
+        assert_eq!(
+            c.calendar_coverage_at("2026-12-30".parse().unwrap())
+                .unwrap()
+                .covered_to,
+            "2028-12-31"
+        );
+        // A missing year between installed calendars is a gap, never a forecast.
+        let y2029 = dir.path().join("nse-calendar-2029.json");
+        std::fs::write(
+            &y2029,
+            br#"{"source":"NSE/CMTR/90003","valid_from":"2029-01-01","valid_to":"2029-12-31","holidays":[],"special":{},"synthetic":false}"#,
+        )
+        .unwrap();
+        c.calendar_files = vec![y2029];
+        c.calendar_source = "NSE/CMTR/90003".into();
+        assert_eq!(
+            c.validate().unwrap_err().to_string(),
+            "calendar_coverage_gap"
+        );
+    }
 }

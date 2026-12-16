@@ -362,24 +362,34 @@ directory, then run `preflight` and `readiness`.
 
 ## Exchange calendar
 
-Holidays and special sessions come from one reviewed NSE circular. The
-compiled calendar is the 2026 circular `NSE/CMTR/71775`. Install the next year
-as a file instead of waiting for a release.
+Holidays and special sessions come from reviewed NSE circulars. The compiled
+calendar is the 2026 circular `NSE/CMTR/71775`. Install later years as files
+instead of waiting for a release. Loaded calendars are overlaid onto the
+compiled year in date order: adjacent annual files merge into one continuous
+coverage range, an overlapping file takes precedence on the dates it covers,
+and a gap between two ranges is refused with `calendar_coverage_gap`. An
+installed 2027 file therefore keeps the 2026 dates covered during year-end
+rollover instead of replacing them.
 
 | Key | Required | Meaning |
 | --- | --- | --- |
-| `calendar_source` | yes | The circular the calendar was verified against: `NSE/CMTR/` and up to eight digits. It must equal the `source` inside the loaded calendar |
-| `calendar_file` | no | Absolute path to that reviewed calendar JSON. Omitted, the compiled year applies |
+| `calendar_source` | yes | The circular the newest loaded calendar was verified against: `NSE/CMTR/` and up to eight digits. It must equal the `source` inside the newest loaded calendar |
+| `calendar_file` | no | Absolute path to one reviewed calendar JSON. Omitted, the compiled year applies |
+| `calendar_files` | no | Array of absolute paths to reviewed calendar JSON files, stacked by date. The newest file's circular is `calendar_source` |
 
 Install the next year before the current one ends:
 
 1. Save the circular's holiday list and any special session as a calendar JSON
    whose `source` is that circular's own number. Never guess a date or copy one
    from a year with no circular.
-2. Set `calendar_source` to the same number, and `calendar_file` to the file's
-   absolute path, in the paper config. Write a new file and keep a backup named
+2. Set `calendar_source` to that number, and `calendar_file` to the file's
+   absolute path, in the paper config. To stack several annual files, append
+   them to `calendar_files` instead. Write a new file and keep a backup named
    `*.pre-<reason>`.
-3. Apply the paper config with
+3. Run `nivra planner config-check --config PAPER_JSON` and
+   `nivra preflight --config PAPER_JSON`. Inside the 30-day horizon they print
+   `calendar_coverage_expiring`, and `calendar_coverage_expired` after the
+   covered end. Apply the paper config with
    `nivra config-apply --config PAPER_JSON --confirm-paper-review` on a flat,
    open book. The apply validates the calendar before it takes effect.
 4. Read the dashboard's operational health: it names the circular, the covered
@@ -388,9 +398,10 @@ Install the next year before the current one ends:
 A refused apply or start names the reason rather than falling back to the
 compiled year: `calendar_source_invalid` (not a circular number),
 `calendar_file_not_absolute`, `calendar_file_unreadable`,
-`calendar_file_invalid` (not a calendar record), `calendar_file_synthetic` and
-`calendar_source_mismatch` (the file's `source` is not the configured
-circular). A date outside the loaded calendar still refuses with
+`calendar_file_invalid` (not a calendar record), `calendar_file_synthetic`,
+`calendar_source_mismatch` (the newest file's `source` is not the configured
+circular) and `calendar_coverage_gap` (installed years leave an uncovered day
+between them). A date outside the loaded calendar still refuses with
 `calendar_coverage_missing`.
 
 ## History preparation settings

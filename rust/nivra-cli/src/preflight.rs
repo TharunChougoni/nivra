@@ -370,6 +370,25 @@ fn inspect(config: &Path, unit: Option<&Path>) -> Result<Vec<Degraded>, &'static
     }
     Ok(degraded)
 }
+/// Calendar expiry is a warning, never a degraded lane or a refused start;
+/// the controller still queues its own alert and refuses uncovered dates.
+fn calendar_warning(config: &Path) -> Option<String> {
+    match crate::runtime::preflight_calendar_coverage(config) {
+        Ok(Some(coverage)) if coverage.expired || coverage.expiring => {
+            let code = if coverage.expired {
+                "calendar_coverage_expired"
+            } else {
+                "calendar_coverage_expiring"
+            };
+            Some(format!(
+                "preflight_warning code={code} source={} covered_to={} days_remaining={}",
+                coverage.source, coverage.covered_to, coverage.days_remaining
+            ))
+        }
+        Ok(_) => None,
+        Err(code) => Some(format!("preflight_warning code={code}")),
+    }
+}
 pub fn entry(config: &Path, unit: Option<&Path>) -> ExitCode {
     match inspect(config, unit) {
         Ok(degraded) => {
@@ -383,6 +402,9 @@ pub fn entry(config: &Path, unit: Option<&Path>) -> ExitCode {
                         finding.lanes.join(",")
                     );
                 }
+            }
+            if let Some(warning) = calendar_warning(config) {
+                eprintln!("{warning}");
             }
             println!("preflight_ok");
             ExitCode::SUCCESS
