@@ -7,12 +7,6 @@ use clap::{Parser, Subcommand};
 use nivra_engine::{alert, runtime};
 use std::{path::PathBuf, process::ExitCode};
 
-// The production artifact is static musl; mimalloc returns freed arenas to the
-// kernel instead of retaining them in mallocng's per-thread heaps.
-#[cfg(target_env = "musl")]
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 #[derive(Parser)]
 #[command(version, about = "Nivra Rust paper-only runner")]
 struct Args {
