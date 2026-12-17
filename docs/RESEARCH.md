@@ -271,6 +271,20 @@ doubles the wait after each further failure up to two hours, and reports
 `research_model_unavailable`. The wait survives a restart. The experiment or
 skill draft that the turn was for stays queued.
 
+**Night budget and failure recovery.** Each `research_day` charges its own
+night id, so the night budget and reservations never leak across midnight or
+into the next night. A pre-flight model refusal such as
+`agent_budget_exhausted` settles its reservation at actual cost and stays a
+refusal; it does not count as an `infrastructure_failures` failure. A plan turn
+that fails waits 10 minutes, then backs off up to two hours, and retries while
+the consecutive-failure allowance remains; a retried first plan is still the
+night's first plan. Idle goal turns trigger one re-plan when an arena still has
+quota without a live idea, or after `max_idle_turns`; otherwise the night ends
+with `goal_turns_idle` instead of burning its turn allowance. Autonomous agent
+sessions are keyed by lane directory and date: a new date opens a fresh
+session, while switching between the night plan and goal directories resumes
+that directory's own session.
+
 Inspect the loop with `nivra research-loop --config PAPER_CONFIG status`, or in
 `/api/v1/summary` under `research_loop`. Both show only the latest step and its
 reason detail, when the loop next works (`next_work_ms`) and the configured
