@@ -43,7 +43,7 @@ const SLEEVE: SleeveId = SleeveId::CashIntraday;
 
 /// Increment the simulation revision when changing trading semantics.
 pub fn evaluator_sha256() -> String {
-    sha256_hex(format!("minute_replay\n{ACTION_ABI}\nsimulation=2\nT-1,close,eligible-open,OLHC,outward-bps,mis,forced-flat\n{}",action_runner_sha256()).as_bytes())
+    sha256_hex(format!("minute_replay\n{ACTION_ABI}\nsimulation=3\nT-1,close,eligible-open,OLHC,outward-bps,mis,forced-flat\n{}",action_runner_sha256()).as_bytes())
 }
 
 pub struct Request {
@@ -70,6 +70,8 @@ pub struct Report {
     pub proxy: bool,
     pub abi: &'static str,
     pub evidence: Evidence,
+    pub normal: Diagnostics,
+    pub double: Diagnostics,
     pub fills: Vec<Fill>,
     pub double_spread_fills: Vec<Fill>,
     pub universes: BTreeMap<NaiveDate, Vec<String>>,
@@ -396,7 +398,22 @@ enum ParallelRunError {
     Engine(String),
 }
 
-type LaneFinished = (Evidence, Vec<Fill>);
+#[derive(Debug, Default, Serialize)]
+pub struct Diagnostics {
+    pub calls: u64,
+    pub buy_signals: u64,
+    pub superseded_exits: u64,
+    pub strategy_failures: BTreeMap<String, u64>,
+    pub entry_rejections: BTreeMap<String, u64>,
+}
+
+impl Diagnostics {
+    fn failure(&mut self, code: &str) {
+        *self.strategy_failures.entry(code.to_owned()).or_default() += 1;
+    }
+}
+
+type LaneFinished = (Evidence, Vec<Fill>, Diagnostics);
 
 fn run_parallel_lanes(
     request: &Request,
@@ -588,8 +605,8 @@ fn run_lane_worker(
 fn assemble_report(
     request: &Request,
     universes: BTreeMap<NaiveDate, Vec<String>>,
-    (mut evidence, fills): LaneFinished,
-    (stress, double_spread_fills): LaneFinished,
+    (mut evidence, fills, normal): LaneFinished,
+    (stress, double_spread_fills, double): LaneFinished,
 ) -> Result<Report> {
     let _ = request;
     evidence
@@ -601,6 +618,8 @@ fn assemble_report(
         evidence,
         fills,
         double_spread_fills,
+        normal,
+        double,
         universes,
     })
 }
@@ -770,6 +789,7 @@ struct Pending {
     due: i64,
     instruments: Vec<Instrument>,
     intents: Vec<Intent>,
+    held_at_signal: std::collections::BTreeSet<String>,
 }
 
 struct Lane {
@@ -781,7 +801,7 @@ struct Lane {
     pending: Option<Pending>,
     peak: Amount,
     drawdown: Amount,
-    failures: u64,
+    diagnostics: Diagnostics,
     fills: Vec<Fill>,
     trades: Vec<(NaiveDate, Amount)>,
     sizing: ActionSizing,
@@ -839,7 +859,7 @@ impl Lane {
             pending: None,
             peak: r.capital,
             drawdown: Amount::ZERO,
-            failures: 0,
+            diagnostics: Diagnostics::default(),
             fills: Vec::new(),
             trades: Vec::new(),
             sizing: ActionSizing {
@@ -986,6 +1006,8 @@ impl Lane {
 
     fn execute(&mut self, at: i64, quotes: Quotes) -> Result<()> {
         let pending = self.pending.take().ok_or("minute_replay_pending_missing")?;
+        let mut closed = pending.held_at_signal;
+        closed.retain(|key| !self.book.positions.contains_key(key));
         let master = SleeveMaster::at(SLEEVE, at, &pending.instruments)?;
         let outcome = SleeveDecision {
             book: std::mem::take(&mut self.book),
@@ -1006,11 +1028,29 @@ impl Lane {
             },
             &|| at,
         )?;
-        self.failures += outcome
-            .actions
-            .iter()
-            .filter(|a| CONTRACT_REFUSALS.contains(&a.outcome.as_str()))
-            .count() as u64;
+        for action in &outcome.actions {
+            // Protection runs before the delayed decision. Only one exit per
+            // previously held key can be superseded by that protective fill.
+            if matches!(
+                action.outcome.as_str(),
+                "action_sell_unheld" | "action_revise_unheld"
+            ) && action.key.as_ref().is_some_and(|key| closed.remove(key))
+            {
+                self.diagnostics.superseded_exits += 1;
+            } else if CONTRACT_REFUSALS.contains(&action.outcome.as_str()) {
+                self.diagnostics.failure(&action.outcome);
+            }
+            if action.side == Some("buy") {
+                self.diagnostics.buy_signals += 1;
+                if action.outcome != "filled" {
+                    *self
+                        .diagnostics
+                        .entry_rejections
+                        .entry(action.outcome.clone())
+                        .or_default() += 1;
+                }
+            }
+        }
         self.book = outcome.book;
         self.mark()
     }
@@ -1044,7 +1084,7 @@ impl Lane {
         Ok(quotes)
     }
 
-    fn finish(mut self, r: &Request, dates: &[NaiveDate]) -> Result<(Evidence, Vec<Fill>)> {
+    fn finish(mut self, r: &Request, dates: &[NaiveDate]) -> Result<LaneFinished> {
         self.close_day()?;
         let normal = ScenarioScore {
             net_pnl: self.book.cash.checked_sub(r.capital)?,
@@ -1055,11 +1095,12 @@ impl Lane {
             )?,
             trades: self.trades.len() as u64,
             active_sessions: 0,
-            failures: self.failures,
+            failures: self.diagnostics.strategy_failures.values().sum(),
         };
         Ok((
             crate::evidence::intraday(r.capital, dates, self.trades, normal, 0)?,
             self.fills,
+            self.diagnostics,
         ))
     }
 }

@@ -31,17 +31,13 @@ pub(crate) struct AutoresearchSettings {
     /// only cash swing may hold positions at the end of a run.
     pub gates: Gates,
     pub forward: ForwardSettings,
-    /// Plan turns a night may run after its first, when the idea queue
-    /// empties with time and budget left.
-    pub replans_per_day: u32,
     /// IST minute that ends the research night.
     pub stop_minute: u32,
     /// Minutes after a session's own close before the loop's first step.
     pub delay_after_close_minutes: u32,
     pub day: DaySettings,
     pub turn: TurnSettings,
-    /// The night's plan turn. Absent runs no plan turn: the goal turns work
-    /// through the ideas already queued.
+    /// Optional adviser for one Markdown brief at the start of the night.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<PlanSettings>,
     /// Review learned skill drafts with a review-lane turn.
@@ -105,7 +101,7 @@ pub(crate) struct ForwardSettings {
     pub probation_when_empty: bool,
 }
 
-/// One `plan` turn per research night, plus re-plans, on the research lane
+/// One `plan` turn per research night, on the research lane
 /// with its own model and the same turn allowance as a goal turn.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -286,7 +282,6 @@ impl Default for AutoresearchSettings {
                 .collect(),
             gates: Gates::default(),
             forward: ForwardSettings::default(),
-            replans_per_day: 2,
             stop_minute: 8 * 60 + 30,
             delay_after_close_minutes: 5 * 60,
             day: DaySettings::default(),
@@ -341,7 +336,6 @@ impl AutoresearchSettings {
             && forward.reject_alpha < 0.5
             && forward.drawdown_multiple.is_finite()
             && (1.0..=20.0).contains(&forward.drawdown_multiple)
-            && self.replans_per_day <= 10
             && (1..=1_000).contains(&self.day.variants)
             && (1..=1_000).contains(&self.day.turns)
             && (1..=100_000).contains(&self.day.calls)

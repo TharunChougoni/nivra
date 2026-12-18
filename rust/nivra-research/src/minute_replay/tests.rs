@@ -339,6 +339,50 @@ function on_observation(obs)
 end
 "#;
     let tape = fixture_tape(None);
+    let broken = replay_with("function on_observation(obs) return false end", &tape);
+    let diagnostics = serde_json::to_value(&broken)?;
+    assert!(broken.evidence.failures > 0);
+    assert_eq!(
+        diagnostics["normal"]["strategy_failures"]["output_invalid"],
+        broken.evidence.failures
+    );
+    assert_eq!(
+        diagnostics["double"]["strategy_failures"],
+        diagnostics["normal"]["strategy_failures"]
+    );
+    let gap_exit = r#"
+function on_observation(obs)
+    local minute = nivra.ist_minute(obs.at_ms)
+    local key = "NSE_EQ|LEAD"
+    if minute == 581 and obs.at_ms == ENTRY then
+        return {{instrument_key=key, side="buy", max_price_paise=20100,
+            rationale="enter", exit_intent={stop_paise=19500,target_paise=21000}}}
+    elseif minute == 582 and obs.positions[key] then
+        return {{instrument_key=key,side="sell",units=obs.positions[key].units,
+            min_price_paise=19000,rationale="exit"}}
+    end
+    return {}
+end
+"#;
+    let mut gap = tape.clone();
+    let (_, bars) = gap
+        .iter_mut()
+        .find(|(time, _)| *time == at(day(DAY2), 582))
+        .unwrap();
+    bars[0] = flat_bar(0, 19400, 30_000);
+    let gap_exit = gap_exit.replace("ENTRY", &at(day(DAY2), 581).to_string());
+    let stopped = replay_with(&gap_exit, &gap);
+    assert_eq!(stopped.fills.len(), 2);
+    assert_eq!(stopped.evidence.failures, 0, "{:?}", stopped.normal);
+    assert_eq!(stopped.normal.superseded_exits, 1);
+    let invalid = replay_with(
+        &gap_exit
+            .replace("minute == 581", "minute == 0")
+            .replace("and obs.positions[key] then", "then")
+            .replace("obs.positions[key].units", "1"),
+        &gap,
+    );
+    assert!(invalid.normal.strategy_failures["action_sell_unheld"] > 0);
     let probe = replay_with(PROBE, &tape);
     assert!(
         probe

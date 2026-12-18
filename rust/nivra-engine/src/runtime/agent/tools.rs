@@ -72,12 +72,10 @@ pub(crate) const TOOLS: &[BridgeTool] = &[
     tool("news", "news_lookup", &[E, R]),
     tool("research_history", "research_history", &[E, R]),
     tool("shadow_status", "shadow_status", &[E, R]),
-    tool("idea_record", "idea_record", &[R]),
     tool("evaluate", "evaluate", &[R]),
     tool("request_validation", "request_validation", &[R]),
     tool("finding_record", "finding_record", &[R]),
     tool("goal_status", "goal_status", &[R]),
-    tool("idea_update", "idea_update", &[R]),
 ];
 
 /// The pi specs of an autonomous loop turn: exactly the tools for this step.

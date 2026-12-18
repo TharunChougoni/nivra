@@ -48,7 +48,6 @@ pub(crate) fn status(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
     let read = || -> Result<Value> {
         let store = nivra_store::research_memory::Store::open_read_only(&research_root(c)?)?;
         let state = store.loop_state()?;
-        let spent = store.day_spend(ist_date(now))?;
         let limits = settings.day_limits();
         let report = state
             .as_ref()
@@ -60,11 +59,14 @@ pub(crate) fn status(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
             Some(opens_at) => Value::from(opens_at),
             None => report["next_step_ms"].clone(),
         };
-        let arenas = nivra_store::research_v3::ArenaStore::read_only(store.into_connection());
-        let night = report["night"]
+        let reported_night = report["night"]
             .as_str()
-            .and_then(|d| d.parse::<NaiveDate>().ok())
-            .or(arenas.recent_nights(1)?.first().copied());
+            .and_then(|d| d.parse::<NaiveDate>().ok());
+        let budget_night = reported_night
+            .unwrap_or_else(|| ist_date(now - i64::from(settings.stop_minute) * 60_000));
+        let spent = store.day_spend(budget_night)?;
+        let arenas = nivra_store::research_v3::ArenaStore::read_only(store.into_connection());
+        let night = reported_night.or(arenas.recent_nights(1)?.first().copied());
         let day = night.map(|n| arenas.day(n)).transpose()?.flatten();
         let promotions = arenas.promotions()?;
         let mut rows = Vec::new();

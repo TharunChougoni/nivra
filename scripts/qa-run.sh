@@ -117,7 +117,12 @@ if ((RUN_TLA)); then
   echo "=== [QA TLA+] Running TLC models ==="
   proof="$(mktemp -d)"
   trap 'rm -rf "$tmp_parity" "$proof"' EXIT
-  cp "$repo_root"/.agents/skills/*/model/*.{tla,cfg} "$proof/"
+  "$repo_root/verification/research/check.sh"
+  shopt -s nullglob
+  for model in "$repo_root"/.agents/skills/*/model/*.tla; do
+    [[ -f "$repo_root/verification/research/${model##*/}" ]] && continue
+    cp "$model" "${model%.tla}.cfg" "$proof/"
+  done
   for cfg in "$proof"/*.cfg; do
     base="$(basename "$cfg" .cfg)"
     echo "[qa-run] TLC $base"

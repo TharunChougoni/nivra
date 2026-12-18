@@ -634,7 +634,11 @@ impl<'a> LaneRunner<'a> {
                 self.root().join("pi").join(lane.as_str()),
             ),
         };
-        let native_tools = self.native_tools(lane)?;
+        let native_tools = if is_plan {
+            None
+        } else {
+            self.native_tools(lane)?
+        };
         let request = TurnRequest {
             id: id.clone(),
             lane,

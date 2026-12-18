@@ -219,6 +219,54 @@ impl ArenaStore {
             )
             .optional()?)
     }
+    /// A pending validation becomes one spent look even if the strategy fails.
+    /// Read both counts in one snapshot so settling a claim never counts twice.
+    pub fn research_progress(&self) -> Result<(i64, i64)> {
+        Ok(self.db.query_row(
+            "SELECT (SELECT count(*) FROM evaluation WHERE tier='explore' AND state='scored'),
+                    (SELECT count(*) FROM look) + (SELECT count(*) FROM evaluation
+                     WHERE tier='validate' AND state IN ('reserved','running'))",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
+    /// Candidate, Sharpe and scoring time, without materializing the full curves.
+    pub fn passing_explore(&self, partition: i64, engine: &str) -> Result<Vec<(i64, f64, i64)>> {
+        all(
+            &self.db,
+            "SELECT candidate_id,sharpe,updated_ms FROM evaluation
+             WHERE partition_id=?1 AND engine_sha256=?2 AND tier='explore'
+               AND state='scored' AND verdict='pass' AND trades>0 AND sharpe IS NOT NULL
+             ORDER BY id",
+            params![partition, engine],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+    }
+
+    /// Small enough for every turn, including after session compaction.
+    pub fn recent_explore(&self, partition: i64, engine: &str) -> Result<Vec<serde_json::Value>> {
+        all(
+            &self.db,
+            "SELECT c.arena,c.id,c.parent_id,c.source_path,e.verdict,e.reason,e.trades,e.sharpe,
+                    e.max_drawdown_bps,e.net_pnl,c.family
+             FROM evaluation e JOIN candidate c ON c.id=e.candidate_id
+             WHERE e.partition_id=?1 AND e.engine_sha256=?2 AND e.tier='explore' AND e.state='scored'
+             ORDER BY e.updated_ms DESC,e.id DESC LIMIT 3",
+            params![partition,engine],
+            |r| {
+                Ok(serde_json::json!({
+                    "partition_id":partition, "arena":r.get::<_,String>(0)?, "candidate_id":r.get::<_,i64>(1)?,
+                    "parent_candidate":r.get::<_,Option<i64>>(2)?, "source_path":r.get::<_,String>(3)?,
+                    "verdict":r.get::<_,Option<String>>(4)?, "reason":r.get::<_,Option<String>>(5)?,
+                    "trades":r.get::<_,Option<i64>>(6)?, "sharpe":r.get::<_,Option<f64>>(7)?,
+                    "max_drawdown_bps":r.get::<_,Option<i64>>(8)?, "net_pnl":r.get::<_,Option<String>>(9)?,
+                    "family":r.get::<_,Option<i64>>(10)?
+                }))
+            },
+        )
+    }
+
     /// Every scored evaluation of `tier` on a partition, oldest first.
     pub fn scored(&self, partition_id: i64, tier: Tier) -> Result<Vec<EvaluationRow>> {
         all(

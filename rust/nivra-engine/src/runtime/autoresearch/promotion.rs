@@ -262,15 +262,14 @@ fn overfit_finding(
     let candidate = arenas.candidate(p.candidate_id)?;
     let net: f64 = rows.iter().map(|r| r.net_pnl.to_f64()).sum();
     let claim = format!(
-        "Forward test rejected {} as overfit: {} sessions averaged {:.2} against an expected {:.2} a day.",
+        "Forward test rejected {} as overfit: {} sessions averaged {:.2} a day.",
         p.strategy_id,
         rows.len(),
         if rows.is_empty() {
             0.
         } else {
             net / rows.len() as f64
-        },
-        p.expected_daily_net.to_f64()
+        }
     );
     store.record_finding(&NewFinding {
         arena: Some(p.arena.as_str()),
@@ -353,7 +352,6 @@ pub(crate) fn status(arenas: &ArenaStore, strategy_id: Option<&str>) -> Result<V
             "sessions":rows.len(),"trades":rows.iter().map(|r| r.trades).sum::<u64>(),
             "forward_net":net,
             "forward_mean":if rows.is_empty() { 0. } else { net / rows.len() as f64 },
-            "expected_daily_net":p.expected_daily_net,"expected_sd":p.expected_sd,
             "worst_drawdown_bps":rows.iter().map(|r| r.max_drawdown_bps).max(),
             "statistically_confirmed":statistically_confirmed(&rows),
         }));

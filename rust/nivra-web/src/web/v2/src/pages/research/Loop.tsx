@@ -34,7 +34,9 @@ function Budget({
       <Meter
         value={l}
         max={o}
-        tone={l !== null && o !== null && o > 0 && l / o < 0.2 ? "warn" : "accent"}
+        tone={
+          l !== null && o !== null && o > 0 && l / o < 0.2 ? "warn" : "accent"
+        }
         label={label}
       />
     </div>
@@ -141,14 +143,17 @@ export function ResearchLoop({
               {datetime(loop.next_work_ms ?? loop.next_step_ms)}
             </span>
           </span>
-          {plan && (
-            <span className="num">
-              {RESEARCH.admittedIdeas}: {count(plan.idea_ids.length)}
-              {plan.refused.length > 0 &&
-                ` · ${RESEARCH.refusedIdeas}: ${count(plan.refused.length)}`}
-              {replans > 0 && ` · ${STRATEGIES.replans}: ${count(replans)}`}
-            </span>
-          )}
+          {plan &&
+            (plan.idea_ids.length > 0 ||
+              plan.refused.length > 0 ||
+              replans > 0) && (
+              <span className="num">
+                {RESEARCH.admittedIdeas}: {count(plan.idea_ids.length)}
+                {plan.refused.length > 0 &&
+                  ` · ${RESEARCH.refusedIdeas}: ${count(plan.refused.length)}`}
+                {replans > 0 && ` · ${STRATEGIES.replans}: ${count(replans)}`}
+              </span>
+            )}
         </div>
       </div>
       <div className="grid gap-3 sm:grid-cols-3 lg:col-span-7">

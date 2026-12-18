@@ -150,6 +150,7 @@ pub(super) fn gated_turn(
                 TurnKind::SkillReview => "skill_review_running",
             },
             "next_step_ms": now,
+            "night": plan.grant.night,
         });
         store.set_loop_state(&state)?;
         Ok(())

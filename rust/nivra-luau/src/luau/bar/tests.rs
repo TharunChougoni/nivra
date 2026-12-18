@@ -151,6 +151,67 @@ fn a_bar_script_sees_exact_columns_and_the_trusted_book_and_keeps_its_state() {
                 .is_err()
         );
     }
+
+    // Worked guide bar example must run, preserve rings across reset and exit.
+    let guide = include_str!("../../../../../agent/skills/strategy-abi/SKILL.md");
+    let blocks: Vec<&str> = guide
+        .split("```luau\n")
+        .skip(1)
+        .filter_map(|rest| rest.split("\n```").next())
+        .collect();
+    assert_eq!(blocks.len(), 3, "guide must have 3 worked luau examples");
+    let source = blocks
+        .iter()
+        .copied()
+        .find(|block| block.contains("function on_bars"))
+        .expect("bar example");
+    let mut doc = BarVm::new(&init(source)).unwrap();
+    let doc_batch = |at, split, close, book| BarWorkerBatch {
+        at_ms: at,
+        split,
+        ids: vec![1],
+        close_paise: vec![close],
+        detail: Some(BarDetail {
+            open_paise: vec![close],
+            high_paise: vec![close + 10],
+            low_paise: vec![close - 10],
+            volume: vec![100_000],
+        }),
+        execution: book,
+    };
+    let mut opened = vec![];
+    for i in 0..21 {
+        let close = 10_000 + i * 100;
+        let targets = doc
+            .on_bars(&doc_batch(
+                i + 1,
+                BarSplit::Training,
+                close,
+                execution(i == 0, &[]),
+            ))
+            .unwrap();
+        if i == 20 {
+            opened = targets;
+        } else {
+            assert!(targets.is_empty(), "training batch {i}: {targets:?}");
+        }
+    }
+    assert_eq!(opened, vec![(0, 16)]);
+    // Fresh test book but warm rings: must still open immediately.
+    let test_open = doc
+        .on_bars(&doc_batch(22, BarSplit::Test, 12_200, execution(true, &[])))
+        .unwrap();
+    assert_eq!(test_open, vec![(0, 16)]);
+    // A held lot below its moving average exits with units 0.
+    let test_exit = doc
+        .on_bars(&doc_batch(
+            23,
+            BarSplit::Test,
+            10_000,
+            execution(false, &[(1, 16, 12_200)]),
+        ))
+        .unwrap();
+    assert_eq!(test_exit, vec![(0, 0)]);
 }
 
 #[test]

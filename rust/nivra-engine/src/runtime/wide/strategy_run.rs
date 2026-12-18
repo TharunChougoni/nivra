@@ -284,6 +284,11 @@ pub(in crate::runtime) struct StrategyRun {
     calls: u64,
     failures: u64,
     skipped: u64,
+    no_action_calls: u64,
+    last_prospects: usize,
+    last_feature_counts: BTreeMap<nivra_core::strategy::Feature, usize>,
+    observation_skips: u64,
+    last_observation_skip: Option<(String, i64)>,
     dirty: bool,
     last_call_at_ms: Option<i64>,
     /// Buffered no-op call timings flushed with the next book transaction or batch.
@@ -323,6 +328,11 @@ impl StrategyRun {
             calls: 0,
             failures: 0,
             skipped: 0,
+            no_action_calls: 0,
+            last_prospects: 0,
+            last_feature_counts: BTreeMap::new(),
+            observation_skips: 0,
+            last_observation_skip: None,
             dirty: false,
             last_call_at_ms: None,
             pending_timings: VecDeque::new(),
@@ -447,6 +457,31 @@ impl StrategyRun {
             self.skipped += 1;
         }
         self.dirty = true;
+    }
+
+    pub(in crate::runtime) fn skip_observation(&mut self, reason: String, now: i64) {
+        self.observation_skips += 1;
+        self.last_observation_skip = Some((reason, now));
+    }
+
+    /// Call the strategy on a ready observation when it has quotes to act on,
+    /// otherwise count the observation and record why it could not call.
+    pub(in crate::runtime) fn start_observation(
+        &mut self,
+        frozen: Frozen,
+        p: &Portfolio,
+        clock: &dyn Fn() -> i64,
+    ) {
+        if frozen.quotes.is_empty() {
+            let reason = if frozen.options.is_some() {
+                "no_fresh_option_quotes"
+            } else {
+                "no_covered_fresh_quotes"
+            };
+            self.skip_observation(reason.to_owned(), frozen.at_ms);
+        } else {
+            self.start(frozen, p, clock);
+        }
     }
 
     pub(in crate::runtime) fn take_observation(
@@ -692,6 +727,13 @@ impl StrategyRun {
             }
             Err(reason) => flight.immediate_error = Some(reason),
         }
+        self.last_prospects = frozen.prospects.len();
+        self.last_feature_counts.clear();
+        for prospect in &frozen.prospects {
+            for feature in prospect.features.keys() {
+                *self.last_feature_counts.entry(*feature).or_default() += 1;
+            }
+        }
         self.calls += 1;
         self.last_call_at_ms = Some(frozen.at_ms);
         self.in_flight = Some(flight);
@@ -727,6 +769,7 @@ impl StrategyRun {
         let outcome = outcome.map_err(str::to_owned);
         match outcome {
             Ok(actions) if actions.is_empty() => {
+                self.no_action_calls += 1;
                 flight.timing.outcome = "no_actions".into();
                 self.push_pending_timing(db, flight.timing)?;
                 self.last_failure = None;
@@ -916,6 +959,10 @@ impl StrategyRun {
             "script_error": self.host.script_error(),
             "last_call_us": self.host.last_call_us(),
             "calls": self.calls, "failures": self.failures, "skipped": self.skipped,
+            "no_action_calls": self.no_action_calls, "last_prospects": self.last_prospects,
+            "last_feature_counts": self.last_feature_counts,
+            "observation_skips": self.observation_skips,
+            "last_observation_skip": self.last_observation_skip.as_ref().map(|(reason, at_ms)| json!({"reason": reason, "at_ms": at_ms})),
             "last_call_at_ms": self.last_call_at_ms, "last_failure": self.last_failure,
         });
         RunStatus {

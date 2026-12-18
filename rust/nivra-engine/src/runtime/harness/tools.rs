@@ -100,7 +100,7 @@ pub(super) fn backtest_tool_definitions(
         "strategy":{"type":["string","null"],"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$","description":"The strategy folder, strategies/<name>/, that keeps this version and report. Null uses task_key."},
         "hypothesis":{"type":"string","minLength":1,"maxLength":1024},
         "source":{"type":"string","minLength":1,"maxLength":262144},
-        "params":{"type":"string","minLength":2,"maxLength":65536},
+        "params":{"type":"object","description":"The strategy's parameters as a JSON object. Use {} when the script needs none."},
         "dataset_id":{"type":"string","minLength":1,"maxLength":64,"enum":dataset_ids},
         "training_from_ms":{"type":"integer","minimum":0},
         "training_to_ms":{"type":"integer","minimum":0},
@@ -145,7 +145,7 @@ pub(super) fn backtest_tool_definitions(
     vec![
         function(
             "candidate_submit",
-            "Backtest one Luau strategy after costs in the no-network sandbox. A quote-tape dataset (the current session or an archive window) replays strategy_actions_luau_v1 over recorded depth receipts as a background job that can take minutes; an accepted replay registers the strategy in the paper library. A replay needs at least two sessions: the most recent third is held out, acceptance is graded on it, and one held-out date grades one strategy. archive_bars runs an archive_bars_luau_v1 strategy over years of archived bars as a queued job. Both answer with a task_id: check backtest_status and read backtest_result when it is finished, in this turn or a later one. Nothing here places an order.",
+            "Backtest one Luau strategy after costs in the no-network sandbox. A quote-tape dataset (the current session or an archive window) replays strategy_actions_luau_v1 over recorded depth receipts as a background job that can take minutes. Acceptance is diagnostic. Only arena promotion registers a version. A replay needs at least two sessions: the most recent third is held out, acceptance is graded on it, and one held-out date grades one strategy. archive_bars runs an archive_bars_luau_v1 strategy over years of archived bars as a queued job. Both answer with a task_id: check backtest_status and read backtest_result when it is finished, in this turn or a later one. Nothing here places an order.",
             properties,
             json!(required),
         ),
@@ -537,8 +537,8 @@ pub(super) fn checked_call_with(
         "web_search" | "web_fetch" | "news_lookup" => {
             Tool::Web(super::super::web_tools::parse_tool(name, args)?)
         }
-        "research_history" | "shadow_status" | "idea_record" | "finding_record" | "evaluate"
-        | "request_validation" | "goal_status" | "idea_update" => {
+        "research_history" | "shadow_status" | "finding_record" | "evaluate"
+        | "request_validation" | "goal_status" => {
             Tool::Memory(super::super::autoresearch::parse_tool(name, args)?)
         }
         _ => return Err("harness_tool_not_allowed".into()),

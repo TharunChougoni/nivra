@@ -34,7 +34,7 @@ sandbox without the network or anything installed here. Leave the paths marked
 
 | Path | Holds | Written by |
 | --- | --- | --- |
-| `reference/strategies/` | Shipped strategy sources, params, costs and benchmark notes | host, read-only |
+| `reference/strategies/` | Shipped strategy sources, params, costs, benchmark notes and tool examples in `RESEARCH_TOOLS.md` | host, read-only |
 | `strategies/<name>/STRATEGY.md` | Idea, regime fit, params and status (`draft`, `replayed`, `accepted`, `retired`, `fallback`) | research |
 | `strategies/<name>/draft.luau`, `draft.json` | The working source and its params | research |
 | `strategies/<name>/versions/<sha8>.luau`, `<sha8>.json` | Every source and params file the host backtested, named by content hash | host |

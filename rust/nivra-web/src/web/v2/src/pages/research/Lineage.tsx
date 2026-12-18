@@ -1,4 +1,4 @@
-import { ChevronRight, FileText, Layers } from "lucide-react";
+import { ChevronRight, FileText } from "lucide-react";
 import { useMemo, useState } from "react";
 import type {
   ArenaId,
@@ -58,7 +58,9 @@ function promotionTone(state: string | null | undefined): Status {
   }
 }
 
-function ideaStatusTone(status: string): "accent" | "gain" | "warn" | "neutral" {
+function ideaStatusTone(
+  status: string,
+): "accent" | "gain" | "warn" | "neutral" {
   switch (status) {
     case "testing":
       return "accent";
@@ -75,10 +77,6 @@ function workingSummary(
   arena: DashboardArena | undefined,
   loopRow: ArenaLoopRow | undefined,
 ): { text: string; muted: boolean; warn?: boolean } {
-  const testing = arena?.ideas.find((i) => i.status === "testing");
-  if (testing) return { text: testing.hypothesis, muted: false };
-  const open = arena?.ideas.find((i) => i.status === "open");
-  if (open) return { text: open.hypothesis, muted: false };
   if (loopRow?.blocked) {
     return {
       text: plain(loopRow.blocked, RESEARCH_LOOP_LABELS),
@@ -88,6 +86,20 @@ function workingSummary(
   }
   if (loopRow?.enabled === false) {
     return { text: STRATEGIES.loopOff, muted: true };
+  }
+  const latest = arena?.candidates.reduce<DashboardCandidate | undefined>(
+    (best, row) =>
+      (row.explore?.updated_ms ?? 0) > (best?.explore?.updated_ms ?? 0)
+        ? row
+        : best,
+    undefined,
+  );
+  if (latest?.explore) {
+    const result = latest.explore;
+    return {
+      text: `${RESEARCH.lastScore} #${latest.id} · ${plain(result.reason ?? result.verdict ?? result.state, RESEARCH_LOOP_LABELS)}`,
+      muted: false,
+    };
   }
   return { text: RESEARCH.idle, muted: true };
 }
@@ -155,7 +167,8 @@ export function ArenaBoard({
     );
     const spent = loop?.explore_spent ?? 0;
     const quota = loop?.quota ?? 0;
-    const looksUsed = data.partition?.looks_used ?? loop?.partition?.looks_used ?? 0;
+    const looksUsed =
+      data.partition?.looks_used ?? loop?.partition?.looks_used ?? 0;
     const lookBudget =
       data.partition?.look_budget ?? loop?.partition?.look_budget ?? 0;
     const looksReserved = data.partition?.looks_reserved ?? 0;
@@ -195,7 +208,9 @@ export function ArenaBoard({
             <tr className="border-b border-line-subtle text-caption text-text-3">
               <th className="py-2.5 pl-4 pr-3 font-medium">Arena</th>
               <th className="px-3 py-2.5 font-medium">{RESEARCH.workingOn}</th>
-              <th className="px-3 py-2.5 font-medium">{RESEARCH.bestExplore}</th>
+              <th className="px-3 py-2.5 font-medium">
+                {RESEARCH.bestExplore}
+              </th>
               <th className="px-3 py-2.5 text-right font-medium">
                 {RESEARCH.exploreProgress}
               </th>
@@ -218,9 +233,7 @@ export function ArenaBoard({
                   aria-selected={active}
                   className={cn(
                     "cursor-pointer transition-colors duration-[120ms]",
-                    active
-                      ? "bg-accent-soft/50"
-                      : "hover:bg-raised/60",
+                    active ? "bg-accent-soft/50" : "hover:bg-raised/60",
                   )}
                 >
                   <td className="whitespace-nowrap py-2.5 pl-4 pr-3">
@@ -279,8 +292,12 @@ export function ArenaBoard({
                     </div>
                   </td>
                   <td className="num whitespace-nowrap px-3 py-2.5 text-right text-text-2">
-                    <span className="text-text">{count(r.data.explore.passed)}</span>
-                    <span className="text-text-4">/{count(r.data.explore.scored)}</span>
+                    <span className="text-text">
+                      {count(r.data.explore.passed)}
+                    </span>
+                    <span className="text-text-4">
+                      /{count(r.data.explore.scored)}
+                    </span>
                     {r.data.explore.pending > 0 && (
                       <span className="ml-1 text-caption text-accent">
                         +{r.data.explore.pending}
@@ -319,7 +336,8 @@ export function ArenaBoard({
                       )}
                       {r.probation > 0 && (
                         <Chip tone="warn">
-                          {plain("probation", LINEAGE_LABELS)} {count(r.probation)}
+                          {plain("probation", LINEAGE_LABELS)}{" "}
+                          {count(r.probation)}
                         </Chip>
                       )}
                     </div>
@@ -368,8 +386,8 @@ export function ArenaBoard({
               <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-caption text-text-3">
                 <span className="min-w-0 flex-1 truncate">{r.work.text}</span>
                 <span className="num shrink-0">
-                  {count(r.data.explore.passed)}/{count(r.data.explore.scored)} ·{" "}
-                  {count(r.spent)}/{count(r.quota)} · {count(r.looksUsed)}/
+                  {count(r.data.explore.passed)}/{count(r.data.explore.scored)}{" "}
+                  · {count(r.spent)}/{count(r.quota)} · {count(r.looksUsed)}/
                   {count(r.lookBudget)} · {RESEARCH.forwardCount}{" "}
                   {count(r.forward)}
                 </span>
@@ -393,9 +411,7 @@ function IdeaCard({
     <li className="space-y-1.5 px-3.5 py-2.5">
       <div className="flex flex-wrap items-center gap-1.5 text-caption">
         <span className="num text-text-4">#{idea.id}</span>
-        <Chip tone="neutral">
-          {plain(idea.move, RESEARCH.moveLabels)}
-        </Chip>
+        <Chip tone="neutral">{plain(idea.move, RESEARCH.moveLabels)}</Chip>
         <Chip tone={ideaStatusTone(idea.status)}>
           {plain(idea.status, RESEARCH.ideaStatusLabels)}
         </Chip>
@@ -495,7 +511,7 @@ function CandidateRow({
         <td className="whitespace-nowrap px-2 py-2 text-caption text-text-3">
           {candidate.family != null
             ? `F#${candidate.family}`
-            : candidate.family_hint ?? "—"}
+            : (candidate.family_hint ?? "—")}
         </td>
         <td
           className={cn(
@@ -690,7 +706,10 @@ export function ArenaDetail({
             {RESEARCH.lifetimeTrials}: {count(arena.lifetime_trials)}
           </Chip>
           {part && (
-            <Chip tone={looksRemaining === 0 ? "warn" : "neutral"} className="num">
+            <Chip
+              tone={looksRemaining === 0 ? "warn" : "neutral"}
+              className="num"
+            >
               {RESEARCH.looksRemaining}: {count(looksRemaining)}/
               {count(part.look_budget)}
               {part.looks_reserved > 0
@@ -753,9 +772,14 @@ export function ArenaDetail({
           </span>
         </div>
 
-        {/* 7/5 trajectory + tonight's idea queue */}
         <div className="grid gap-4 lg:grid-cols-12">
-          <div className="min-w-0 space-y-2 lg:col-span-7">
+          <div
+            className={
+              arena.ideas.length
+                ? "min-w-0 space-y-2 lg:col-span-7"
+                : "min-w-0 space-y-2 lg:col-span-12"
+            }
+          >
             <div className="flex items-baseline justify-between gap-2">
               <div className="eyebrow">{RESEARCH.trajectoryTitle}</div>
               <span className="num text-caption text-text-3">
@@ -776,31 +800,21 @@ export function ArenaDetail({
               height={196}
             />
           </div>
-          <div className="min-w-0 space-y-2 lg:col-span-5">
-            <div className="flex items-baseline justify-between gap-2">
-              <div className="eyebrow">{RESEARCH.ideaQueue}</div>
-              <span className="num text-caption text-text-4">
-                {count(arena.ideas.length)}
-              </span>
-            </div>
-            {arena.ideas.length ? (
+          {arena.ideas.length > 0 && (
+            <div className="min-w-0 space-y-2 lg:col-span-5">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="eyebrow">{RESEARCH.ideaQueue}</div>
+                <span className="num text-caption text-text-4">
+                  {count(arena.ideas.length)}
+                </span>
+              </div>
               <ul className="max-h-[260px] divide-y divide-line-subtle overflow-y-auto rounded-control border border-line-subtle">
                 {arena.ideas.map((idea) => (
-                  <IdeaCard
-                    key={idea.id}
-                    idea={idea}
-                    onOpenFile={onOpenFile}
-                  />
+                  <IdeaCard key={idea.id} idea={idea} onOpenFile={onOpenFile} />
                 ))}
               </ul>
-            ) : (
-              <Empty
-                icon={Layers}
-                title={RESEARCH.noIdeasQueued}
-                className="rounded-control border border-line-subtle py-6"
-              />
-            )}
-          </div>
+            </div>
+          )}
         </div>
 
         {/* Tabbed sub-view: Candidates / Families / Activity */}
@@ -1003,8 +1017,7 @@ export function Comparisons({
   research: ResearchResponse | null;
 }) {
   const comparisons = research?.lineage?.comparisons ?? [];
-  if (!comparisons.length)
-    return <Empty title={RESEARCH.noComparisons} />;
+  if (!comparisons.length) return <Empty title={RESEARCH.noComparisons} />;
   return (
     <ul className="max-h-[420px] divide-y divide-line-subtle overflow-y-auto">
       {comparisons.map((c) => (

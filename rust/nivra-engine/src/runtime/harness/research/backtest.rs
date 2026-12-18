@@ -21,22 +21,6 @@ pub(crate) use recent_archive::{RECENT_ARCHIVE_DATASET_ID, RecentArchiveWindow};
 pub(crate) use replay_jobs::{comparison_evidence, is_replay_job};
 pub(crate) use strategy_replay::{ReplayGate, strategy_backtest};
 
-fn deserialize_params<'de, D>(deserializer: D) -> std::result::Result<Value, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    // The strict tool schema carries params as a JSON-object string.
-    let text = String::deserialize(deserializer)?;
-    let value: Value = serde_json::from_str(&text).map_err(serde::de::Error::custom)?;
-    if value.is_object() {
-        Ok(value)
-    } else {
-        Err(serde::de::Error::custom(
-            "backtest params must be a JSON object string",
-        ))
-    }
-}
-
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BacktestArgs {
@@ -47,7 +31,6 @@ pub(crate) struct BacktestArgs {
     pub strategy: Option<String>,
     pub hypothesis: String,
     pub source: String,
-    #[serde(deserialize_with = "deserialize_params")]
     pub params: Value,
     pub dataset_id: String,
     pub training_from_ms: i64,
@@ -179,7 +162,8 @@ pub(crate) fn backtest_submit(
     {
         return Ok(not_dispatched("candidate_source_invalid"));
     }
-    if super::super::super::transcript::redact(&args.params) != args.params
+    if !args.params.is_object()
+        || super::super::super::transcript::redact(&args.params) != args.params
         || serde_json::to_vec(&args.params)?.len() > backtest.max_params_bytes as usize
     {
         return Ok(not_dispatched("candidate_params_invalid"));

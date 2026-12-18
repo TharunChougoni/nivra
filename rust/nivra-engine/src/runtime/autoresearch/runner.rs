@@ -312,6 +312,12 @@ fn minute(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> boo
     let report = minute_replay::run_stoppable(&mut db, &request, warmup, stop)?;
     let diagnostics = json!({
         "proxy": report.proxy,
+        "calls": report.normal.calls,
+        "buy_signals": report.normal.buy_signals,
+        "superseded_exits": report.normal.superseded_exits,
+        "strategy_failures": report.normal.strategy_failures,
+        "entry_rejections": report.normal.entry_rejections,
+        "double_spread": report.double,
         "fills": report.fills.len(),
         "double_spread_fills": report.double_spread_fills.len(),
         "sessions": report.universes.len(),

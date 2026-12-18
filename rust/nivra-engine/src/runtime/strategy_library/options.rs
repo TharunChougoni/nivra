@@ -119,6 +119,9 @@ impl Library {
         author: Author,
         now: i64,
     ) -> Result<(OptionsEntry, RegistrationStatus)> {
+        if !params.is_object() {
+            return Err("options_params_invalid".into());
+        }
         let source_sha256 = digest(source);
         let review =
             review::review_source(source, self.cached_review(&source_sha256).as_ref(), now)

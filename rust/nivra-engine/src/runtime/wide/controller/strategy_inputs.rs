@@ -407,9 +407,7 @@ impl Controller {
                 |key| self.tradable_by_key.get(key).map(|&i| &self.tradable[i]),
                 |key| self.strategy_inputs.covered(&self.scan, key, now, full),
             );
-            if !frozen.quotes.is_empty() {
-                run.start(frozen, &self.p, &millis);
-            }
+            run.start_observation(frozen, &self.p, &millis);
         }
         Ok(())
     }

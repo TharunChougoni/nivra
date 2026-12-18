@@ -2,7 +2,7 @@
 //! workspace, with the market engines replaced by a deterministic runner:
 //! Explore, the 1-bit validation look and its budget, promotion into the
 //! library, the forward test's graduation and overfit demotion, partition
-//! rolls, independent arena blocking, weekend nights and re-plans.
+//! rolls, independent arena blocking, weekend nights and guidance.
 use super::*;
 use crate::runtime::autoresearch::coordinator::{Step, TurnEnd, TurnPlan, TurnResult, Turns, step};
 use crate::runtime::autoresearch::runner::{ArenaRunner, Ran, Run};
@@ -166,6 +166,44 @@ fn planner(dir: &std::path::Path, settings: AutoresearchSettings) -> PlannerConf
     }
 }
 
+fn check_tool_guide(c: &Config, cfg: &PlannerConfig) -> Result<()> {
+    use crate::runtime::workspace::{WorkspaceRoot, ensure};
+    let root = ensure(
+        &WorkspaceRoot::research(c, cfg)?,
+        cfg.workspace.as_ref().unwrap(),
+    )?;
+    let guide = std::fs::read_to_string(root.join("reference/strategies/RESEARCH_TOOLS.md"))?;
+    let mut baselines = 0;
+    let mut jobs = 0;
+    for example in guide.split("```json\n").skip(1) {
+        let args: Value = serde_json::from_str(example.split_once("\n```").unwrap().0)?;
+        let path = if args.get("source_path").is_some() {
+            parse_tool("evaluate", args.clone())?;
+            if !args["parent_candidate"].is_null() {
+                continue;
+            }
+            let path = args["source_path"].as_str().unwrap();
+            autoresearch::read_script(c, cfg, path)?;
+            baselines += 1;
+            root.join(path)
+        } else if args.get("dataset_id").is_some() {
+            let job: crate::runtime::harness::research::BacktestArgs =
+                serde_json::from_value(args.clone())?;
+            jobs += 1;
+            root.join("reference/strategies")
+                .join(format!("{}.luau", job.strategy.unwrap()))
+        } else {
+            continue;
+        };
+        assert!(path.is_file());
+        let params: Value =
+            serde_json::from_slice(&std::fs::read(path.with_extension("params.json"))?)?;
+        assert_eq!(args["params"], params["params"]);
+    }
+    assert!(baselines >= 3 && jobs >= 2);
+    Ok(())
+}
+
 /// A shipped options reference script, written into the research workspace.
 fn options_script(c: &Config, cfg: &PlannerConfig) -> &'static str {
     let action = reference::FILES
@@ -261,8 +299,8 @@ fn evaluate(
         cfg,
         g,
         "evaluate",
-        json!({"arena":"options:open","source_path":path,"params":params.to_string(),
-            "parent_candidate":null,"idea_id":null}),
+        json!({"arena":"options:open","source_path":path,"params":params,
+            "parent_candidate":null}),
         now,
     )
     .unwrap()
@@ -307,6 +345,15 @@ fn e2e_explore_validate_promote_and_forward_test() -> Result<()> {
     config["campaign"] = json!({});
     assert!(serde_json::from_value::<AutoresearchSettings>(config).is_err());
     let cfg = planner(dir.path(), settings(json!({})));
+    check_tool_guide(&c, &cfg)?;
+    for (tool, args) in [
+        ("goal_status", json!({"typo":true})),
+        ("research_history", json!({"family":i64::MIN})),
+        ("research_history", json!({"limit":0})),
+        ("research_history", json!({"limit":21})),
+    ] {
+        assert!(parse_tool(tool, args).is_err());
+    }
     let definitions =
         crate::runtime::agent::tools::autonomous_definitions(&cfg, autoresearch::TurnKind::Goal)?;
     for name in ["evaluate", "request_validation"] {
@@ -326,6 +373,21 @@ fn e2e_explore_validate_promote_and_forward_test() -> Result<()> {
     assert!(explored["curve"]["sharpe"].as_f64().unwrap() > 0.);
     assert!(explored["yearly_net"].is_object());
     let first = explored["candidate_id"].as_i64().unwrap();
+    let history = call(
+        &c,
+        &cfg,
+        g,
+        "research_history",
+        json!({"candidate_id":first}),
+        now,
+    )?;
+    assert_eq!(
+        history["candidate"]["params"],
+        json!({"base":40,"pattern":0})
+    );
+    assert_eq!(history["candidate"]["source_path"], path);
+    assert_eq!(history["candidate"]["explore"]["verdict"], "pass");
+    assert!(history["candidate"].get("validate").is_none());
     // The same source and params is a repeat: no second trial.
     let again = evaluate(&c, &cfg, g, path, json!({"base":40,"pattern":0}), now + 1);
     assert_eq!(
@@ -363,7 +425,10 @@ fn e2e_explore_validate_promote_and_forward_test() -> Result<()> {
     assert!(arenas.pending_library_registrations()?.is_empty());
     let id = promoted[0].strategy_id.clone();
     let library = Library::at(strategy_library::root(&c)?);
-    assert_eq!(library.options_entries()?.len(), 1);
+    let entries = library.options_entries()?;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].strategy_id, id);
+    assert_eq!(entries[0].params, json!({"base":40,"pattern":0}));
     // With no eligible version in the arena, the forward version is offered
     // as probation.
     promotion::publish_rungs(&c, &settings, &arenas)?;
@@ -498,7 +563,13 @@ fn e2e_looks_are_scarce_and_partitions_roll_with_a_monotonic_ledger() -> Result<
         )
         .unwrap()
     };
+    assert_eq!(b["can_request_validation"], true);
     assert_eq!(look(&a["candidate_id"], now + 4)["passed"], true);
+    let cached = evaluate(&c, &cfg, g, path, json!({"base":41,"pattern":0}), now + 5);
+    assert_eq!(cached["repeat"], true);
+    assert_eq!(cached["can_request_validation"], false);
+    assert_eq!(cached["validation_blocked"], "family_look_limit");
+    assert_eq!(partition(&c).looks_used, 1);
     assert_eq!(
         look(&b["candidate_id"], now + 5),
         json!({"passed":false,"reason":"family_look_limit"})
@@ -555,8 +626,7 @@ fn e2e_looks_are_scarce_and_partitions_roll_with_a_monotonic_ledger() -> Result<
     Ok(())
 }
 
-/// Turns the coordinator asks for: the planner answers JSON, a goal turn
-/// evaluates the first queued idea and closes every idea it was given.
+/// One adviser, one new Explore score and two repeated evaluations.
 struct Scripted<'a> {
     c: &'a Config,
     cfg: &'a PlannerConfig,
@@ -566,52 +636,48 @@ struct Scripted<'a> {
 impl Turns for Scripted<'_> {
     fn run(&mut self, plan: &TurnPlan) -> Result<TurnEnd> {
         self.kinds.push((plan.kind, plan.grant.night));
-        let night = plan.grant.night;
         let text = match plan.kind {
             TurnKind::Plan => {
-                let cards = plan.brief["arenas"].as_array().unwrap();
-                assert_eq!(cards.len(), 5);
-                json!({"ideas":[
-                    {"arena":"options:open","idea_path":format!("ideas/{night}/01-open.md"),
-                     "move":"new_family","hypothesis":"Opening drift persists.","falsifier":"No edge after costs."},
-                    {"arena":"cash_swing","idea_path":format!("ideas/{night}/02-swing.md"),
-                     "move":"new_family","hypothesis":"Momentum.","falsifier":"Flat."}
-                ]})
-                .to_string()
+                assert_eq!(plan.brief["arenas"].as_array().unwrap().len(), 5);
+                "Compare opening drift after costs.".into()
             }
             TurnKind::Goal => {
+                assert_eq!(plan.brief["guidance"], "Compare opening drift after costs.");
                 let path = options_script(self.c, self.cfg);
-                for idea in plan.brief["ideas"].as_array().unwrap() {
-                    if idea["arena"] == "options:open" {
-                        execute_with(
-                            &Fake,
-                            self.c,
-                            self.cfg,
-                            Some(plan.grant),
-                            parse_tool(
-                                "evaluate",
-                                json!({"arena":"options:open","source_path":path,
-                                "params":json!({"base":40}).to_string(),"parent_candidate":null,
-                                "idea_id":idea["idea_id"]}),
-                            )?,
-                            plan.cutoff_ms,
-                            &|| false,
-                        )?;
-                    }
-                    execute_with(
-                        &Fake,
-                        self.c,
-                        self.cfg,
-                        Some(plan.grant),
-                        parse_tool(
-                            "idea_update",
-                            json!({"idea_id":idea["idea_id"],
-                            "status":"exhausted","note":"done"}),
-                        )?,
-                        plan.cutoff_ms,
-                        &|| false,
-                    )?;
+                let result = execute_with(
+                    &Fake,
+                    self.c,
+                    self.cfg,
+                    Some(plan.grant),
+                    parse_tool(
+                        "evaluate",
+                        json!({"arena":"options:open","source_path":path,
+                        "params":{"base":40},"parent_candidate":null}),
+                    )?,
+                    plan.cutoff_ms,
+                    &|| false,
+                )?;
+                if plan.brief["continuing"] == true {
+                    assert_eq!(result["repeat"], true);
+                    assert_eq!(
+                        plan.brief["recent_explore"][0]["candidate_id"],
+                        result["candidate_id"]
+                    );
                 }
+                execute_with(
+                    &Fake,
+                    self.c,
+                    self.cfg,
+                    Some(plan.grant),
+                    parse_tool(
+                        "finding_record",
+                        json!({"candidate_id":result["candidate_id"],
+                    "kind":"inconclusive","observation":format!("turn {}",self.kinds.len()),
+                    "scope":"open","limitation":"small sample","next_test":"different mechanism"}),
+                    )?,
+                    plan.cutoff_ms,
+                    &|| false,
+                )?;
                 String::new()
             }
             TurnKind::SkillReview => String::new(),
@@ -632,9 +698,9 @@ impl Turns for Scripted<'_> {
 }
 
 /// A blocked cash swing arena never holds the others; Saturday and Sunday
-/// are their own nights; an emptied queue re-plans while time is left.
+/// are their own nights; repeats and new notes do not reset idle.
 #[test]
-fn e2e_arenas_block_independently_and_weekend_nights_replan() -> Result<()> {
+fn e2e_arenas_block_independently_and_weekend_nights_get_one_brief() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut c = config(dir.path());
     c.sleeves = test_sleeves("5000", "100000");
@@ -645,7 +711,6 @@ fn e2e_arenas_block_independently_and_weekend_nights_replan() -> Result<()> {
         dir.path(),
         settings(json!({
             "plan": {"model": {"provider": "openai-codex", "id": "gpt-6.3-astra", "thinking": "high"}},
-            "replans_per_day": 1,
             "arenas": {"cash_swing": {"history_from": "2026-11-01"}, "options:open": {"look_budget": 5}},
         })),
     );
@@ -687,10 +752,10 @@ fn e2e_arenas_block_independently_and_weekend_nights_replan() -> Result<()> {
     assert!(day.quotas[arena::index(ArenaId::OptionsOpen)].explore > 0);
     assert!(arenas.active_partition(ArenaId::CashSwing)?.is_none());
     assert!(arenas.active_partition(ArenaId::CashIntraday)?.is_some());
-    // The plan's cash swing idea was dropped: that arena has no quota.
-    let refused: Value = serde_json::from_str(day.plan_blob.as_deref().unwrap())?;
-    assert_eq!(refused["refused"][0]["reason"], "arena_quota_spent");
-
+    assert_eq!(
+        day.plan_blob.as_deref(),
+        Some("Compare opening drift after costs.")
+    );
     assert_eq!(
         run(saturday + 60_000, &mut turns).state,
         "goal_step_finished"
@@ -699,15 +764,25 @@ fn e2e_arenas_block_independently_and_weekend_nights_replan() -> Result<()> {
         .day(date("2026-12-12"))?
         .unwrap();
     assert_eq!(spent.counters["explore"]["options:open"], 1);
-    // The queue is empty with hours left: one re-plan, then the night ends.
-    assert_eq!(run(saturday + 120_000, &mut turns).state, "night_replanned");
+    assert_eq!(
+        run(saturday + 120_000, &mut turns).state,
+        "goal_step_finished"
+    );
     assert_eq!(
         run(saturday + 180_000, &mut turns).state,
         "goal_step_finished"
     );
     assert_eq!(
         run(saturday + 240_000, &mut turns).reason.as_deref(),
-        Some("ideas_exhausted")
+        Some("goal_turns_idle")
+    );
+    assert_eq!(
+        turns
+            .kinds
+            .iter()
+            .filter(|(k, _)| *k == TurnKind::Plan)
+            .count(),
+        1
     );
     // Sunday evening is a new night with its own plan and quotas.
     let sunday = ist("2026-12-13", 21, 0);

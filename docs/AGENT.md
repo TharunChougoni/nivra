@@ -374,22 +374,19 @@ config enables. A call to a tool outside the lane fails with
 | `backtest`, `backtest_status`, `backtest_result` | Desk, research | Strategy backtests: a quote-tape replay queues behind the running replay and answers with a task ID, and an `archive_bars` run queues in the research queue; read the result when the job finishes |
 | `backtest_cancel` | Research | Cancel a queued backtest |
 | `research_history` | Desk, research | Read the persistent research record; only with `planner.autoresearch.enabled` |
-| `idea_record`, `finding_record` | Research | Record an idea or a finding; only with `planner.autoresearch.enabled` |
+| `finding_record` | Research | Save the observation, scope, limitation and next test for a candidate or a general finding |
 | `quotes`, `research_cancel` | Research | Archived quote receipts, cancel a request |
 | `search`, `fetch`, `news` | Desk, research | Opt-in web tools under `planner.web_tools`; each call is logged in `model/web-tools.ndjson` |
 
-An autonomous research-loop turn publishes only the bridged tools of its step
-(see [the research loop](RESEARCH.md#the-autonomous-research-loop)), beside the
-coding tools when it runs on the research lane. Its `backtest`
-takes an idea id, a workspace script, params and a stage; the host freezes
-everything else. A skill review turn on the review lane gets `skill_verdict`.
-
-Per-tool row limits live under `planner.tools`. Research results are advisory
-and never place, size or promote a trade.
+The [autonomous loop](RESEARCH.md#the-autonomous-research-loop) gives the
+adviser read-only evidence tools and accepts Markdown. Goal turns use
+`goal_status`, `evaluate` and `request_validation`. They keep the research
+workspace across nights. A skill review gets `skill_verdict`. Only the
+host can promote a version. The separate `backtest` tool is diagnostic.
 
 ### Research coding tools
 
-Every research turn carries `native_tools.cwd`, the research workspace, which
+Research coding turns carry `native_tools.cwd`, the research workspace, which
 Rust creates before the turn. The agent then starts the pi session in that
 directory and enables pi's `read`, `bash`, `edit`, `write`, `grep`, `find` and
 `ls` beside the bridged tools. The lane can run Python, use the internet,

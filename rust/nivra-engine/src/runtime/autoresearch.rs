@@ -1,15 +1,15 @@
 //! The five-arena autonomous research loop. Rust keeps the arena record and
 //! the clock: partitions, quotas, Explore and Validate evaluations, looks,
-//! promotions and forward tests. Pi plans the night (`Plan`) and works
-//! through its ideas (`Goal`), calling `evaluate` and `request_validation`
+//! promotions and forward tests. Pi advises once (`Plan`) and tests
+//! candidates (`Goal`), calling `evaluate` and `request_validation`
 //! inside the turn. The record lives in `<sessions_root>/research/research.sqlite`,
 //! the drafts in `<sessions_root>/research/workspace/`, both outside every book.
 use super::planner::PlannerConfig;
 use super::workspace::{self, WorkspaceOp, WorkspaceRoot, WorkspaceScope};
 use super::{Config, Result, rollover};
-use nivra_core::research::{ArenaId, ResearchMove};
+use nivra_core::research::ArenaId;
 use nivra_store::research_memory::{FindingQuery, NewFinding, Store};
-use nivra_store::research_v3::{ArenaIdea, ArenaStore, IdeaStatus};
+use nivra_store::research_v3::ArenaStore;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Component, PathBuf};
@@ -182,11 +182,10 @@ pub(crate) fn close_delay_wait(
 pub(crate) enum TurnKind {
     /// Approve or reject learned skill drafts. Runs on the review lane.
     SkillReview,
-    /// Work through the night's arena ideas: implement, `evaluate` on the
+    /// Iterate on candidate strategies, `evaluate` on the
     /// Explore tier and spend scarce validation looks.
     Goal,
-    /// Read every arena's status card and answer with a structured JSON plan
-    /// within tonight's quotas. Runs once per night and on a re-plan.
+    /// Offer one Markdown guidance document for the night.
     Plan,
 }
 
@@ -204,8 +203,6 @@ impl TurnKind {
                 ("research_history", Some("research_history")),
                 ("shadow_status", Some("shadow_status")),
                 ("goal_status", Some("goal_status")),
-                ("idea_record", Some("idea_record")),
-                ("idea_update", Some("idea_update")),
                 ("finding_record", Some("finding_record")),
                 ("evaluate", Some("evaluate")),
                 ("request_validation", Some("request_validation")),
@@ -247,7 +244,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
     vec![
         function(
             "research_history",
-            "Read the arena record that persists across nights: findings (negative ones included), recent protocol events, and the arena's ideas with their status. Filter by arena, family or candidate; page findings with before_id. Read only.",
+            "Read the arena record that persists across nights: findings and recent protocol events. Filter by arena, family or candidate. A candidate ID also returns frozen params, source identity and latest Explore score. Page findings with before_id. Read only.",
             json!({"arena":{"type":["string","null"],"enum":ArenaId::ALL.map(|a| Some(a.as_str())).into_iter().chain([None]).collect::<Vec<_>>()},
                 "family":id(),"candidate_id":id(),"before_id":id(),
                 "limit":{"type":["integer","null"],"minimum":1,"maximum":20}}),
@@ -255,52 +252,24 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         ),
         function(
             "goal_status",
-            "Read where tonight stands: each arena's quota left, the live idea queue, the versions in forward test, closed families and tonight's budget. Read only.",
+            "Read where tonight stands: each arena's quota left, recent Explore results and peaks, the versions in forward test, closed families and tonight's budget. Read only.",
             json!({}),
             json!([]),
         ),
         function(
-            "idea_update",
-            "Report where one arena idea stands: promising (worth more variants), exhausted (tested and plateaued or falsified), blocked (cannot be tested with these tools or data) or open, with a short note.",
-            json!({"idea_id":{"type":"integer","minimum":1},
-                "status":{"type":"string","enum":["open","promising","exhausted","blocked"]},
-                "note":text(600)}),
-            json!(["idea_id", "status", "note"]),
-        ),
-        function(
             "shadow_status",
-            "Read the forward tests of promoted versions: sessions, forward mean against the validated expectation, worst drawdown and state. Pass a strategy id prefix or null for all.",
+            "Read the forward tests of promoted versions: sessions, forward mean, worst drawdown and state. Pass a strategy id prefix or null for all.",
             json!({"strategy_id":{"type":["string","null"],"minLength":8,"maxLength":64}}),
             json!(["strategy_id"]),
         ),
         function(
-            "idea_record",
-            "Queue one more falsifiable idea for an arena tonight, beside the planner's: the move, the hypothesis, what would falsify it, an optional family hint and parent candidate. Returns the idea id to pass to evaluate.",
-            json!({"arena":arena_schema(),
-                "move":{"type":"string","enum":["new_family","mutate_parent","repair_failure","revalidate"]},
-                "hypothesis":text(1000),"falsifier":text(500),
-                "family_hint":{"type":["string","null"],"maxLength":32},
-                "parent_candidate":id(),
-                "idea_path":{"type":["string","null"],"maxLength":256}}),
-            json!([
-                "arena",
-                "move",
-                "hypothesis",
-                "falsifier",
-                "family_hint",
-                "parent_candidate",
-                "idea_path"
-            ]),
-        ),
-        function(
             "finding_record",
-            "Record one immutable finding about a candidate, an idea or an observation: what you saw, where it holds, its limitation and the next test. Negative and inconclusive findings are as useful as positive ones. It never sets a score.",
-            json!({"candidate_id":id(),"idea_id":id(),
+            "Record one immutable finding about a candidate or an observation: what you saw, where it holds, its limitation and the next test. Negative and inconclusive findings are as useful as positive ones. It never sets a score.",
+            json!({"candidate_id":id(),
                 "kind":{"type":"string","enum":["positive","negative","inconclusive","procedure"]},
                 "observation":text(600),"scope":text(300),"limitation":text(300),"next_test":text(300)}),
             json!([
                 "candidate_id",
-                "idea_id",
                 "kind",
                 "observation",
                 "scope",
@@ -312,15 +281,9 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
             "evaluate",
             "Score one strategy on its arena's Explore tier and answer with the full diagnostics: the daily curve, yearly net, worst drawdown, the deflated Sharpe gate, its correlation family, the trial counts and whether a validation look may be requested. The host freezes the data, costs and spreads (normal and double); nothing is caller-chosen. Each new candidate spends one of the arena's quota tonight; an identical source and params returns the earlier result for free. cash_swing runs archive_bars daily CNC; cash_intraday runs the minute_replay proxy with MIS costs on both legs and the 15:15 square-off; options:* run the slot's option backtest.",
             json!({"arena":arena_schema(),"source_path":source,
-                "params":{"type":"string","minLength":2,"maxLength":65536,"description":"A JSON object encoded as a string."},
-                "parent_candidate":id(),"idea_id":id()}),
-            json!([
-                "arena",
-                "source_path",
-                "params",
-                "parent_candidate",
-                "idea_id"
-            ]),
+                "params":{"type":"object","description":"The strategy's parameters as a JSON object. Pass {} when the script needs none."},
+                "parent_candidate":id()}),
+            json!(["arena", "source_path", "params", "parent_candidate"]),
         ),
         function(
             "request_validation",
@@ -351,9 +314,7 @@ pub(crate) fn skill_verdict_definition() -> Value {
 pub(crate) enum MemoryOp {
     History(HistoryArgs),
     GoalStatus,
-    IdeaUpdate(IdeaUpdateArgs),
     ShadowStatus(ShadowStatusArgs),
-    Idea(IdeaArgs),
     Finding(FindingArgs),
     Evaluate(arena::EvaluateArgs),
     Validate(ValidateArgs),
@@ -371,36 +332,14 @@ pub(crate) struct HistoryArgs {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct IdeaUpdateArgs {
-    idea_id: i64,
-    status: IdeaStatus,
-    note: String,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct ShadowStatusArgs {
     strategy_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct IdeaArgs {
-    arena: ArenaId,
-    #[serde(rename = "move")]
-    move_kind: ResearchMove,
-    hypothesis: String,
-    falsifier: String,
-    family_hint: Option<String>,
-    parent_candidate: Option<i64>,
-    idea_path: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct FindingArgs {
     candidate_id: Option<i64>,
-    idea_id: Option<i64>,
     kind: String,
     observation: String,
     scope: String,
@@ -428,22 +367,20 @@ pub(crate) fn parse_tool(name: &str, args: Value) -> Result<MemoryOp> {
     Ok(match name {
         "research_history" => {
             let a: HistoryArgs = serde_json::from_value(args).map_err(|_| invalid())?;
-            if !id_ok(a.family.map(i64::abs)) || !id_ok(a.candidate_id) || !id_ok(a.before_id) {
+            if !id_ok(a.family)
+                || !id_ok(a.candidate_id)
+                || !id_ok(a.before_id)
+                || a.limit.is_some_and(|limit| !(1..=20).contains(&limit))
+            {
                 return Err(invalid());
             }
             MemoryOp::History(a)
         }
         "goal_status" => {
-            let _: serde_json::Map<String, Value> =
-                serde_json::from_value(args).map_err(|_| invalid())?;
-            MemoryOp::GoalStatus
-        }
-        "idea_update" => {
-            let a: IdeaUpdateArgs = serde_json::from_value(args).map_err(|_| invalid())?;
-            if a.idea_id < 1 || a.status == IdeaStatus::Testing || !text_ok(&a.note, 600) {
+            if !args.as_object().is_some_and(serde_json::Map::is_empty) {
                 return Err(invalid());
             }
-            MemoryOp::IdeaUpdate(a)
+            MemoryOp::GoalStatus
         }
         "shadow_status" => {
             let a: ShadowStatusArgs = serde_json::from_value(args).map_err(|_| invalid())?;
@@ -454,26 +391,9 @@ pub(crate) fn parse_tool(name: &str, args: Value) -> Result<MemoryOp> {
             }
             MemoryOp::ShadowStatus(a)
         }
-        "idea_record" => {
-            let a: IdeaArgs = serde_json::from_value(args).map_err(|_| invalid())?;
-            if !text_ok(&a.hypothesis, 1000)
-                || !text_ok(&a.falsifier, 500)
-                || a.family_hint
-                    .as_deref()
-                    .is_some_and(|f| !nivra_core::autoresearch::slug_ok(f, 32))
-                || !id_ok(a.parent_candidate)
-                || a.idea_path
-                    .as_deref()
-                    .is_some_and(|p| !p.starts_with("ideas/") || p.contains("..") || p.len() > 256)
-            {
-                return Err(invalid());
-            }
-            MemoryOp::Idea(a)
-        }
         "finding_record" => {
             let a: FindingArgs = serde_json::from_value(args).map_err(|_| invalid())?;
             if !id_ok(a.candidate_id)
-                || !id_ok(a.idea_id)
                 || !matches!(
                     a.kind.as_str(),
                     "positive" | "negative" | "inconclusive" | "procedure"
@@ -495,9 +415,8 @@ pub(crate) fn parse_tool(name: &str, args: Value) -> Result<MemoryOp> {
             let a: arena::EvaluateArgs = serde_json::from_value(args).map_err(|_| invalid())?;
             if a.source_path.trim().is_empty()
                 || a.source_path.len() > 256
-                || a.params.len() > 65_536
+                || !serde_json::to_vec(&a.params).is_ok_and(|bytes| bytes.len() <= 65_536)
                 || !id_ok(a.parent_candidate)
-                || !id_ok(a.idea_id)
             {
                 return Err(invalid());
             }
@@ -564,14 +483,14 @@ pub(crate) fn execute_with(
                     json!(arena::quota_left(&arenas, night, arena)?),
                 );
             }
-            let spent = store.day_spend(nivra_core::time::ist_date(now))?;
+            let spent = store.day_spend(night)?;
             let limits = settings.day_limits();
-            let peaks = coordinator::goal_peaks(&arenas, night)?;
+            let peaks = coordinator::goal_peaks(runner, &arenas, night)?;
             Ok(json!({
                 "night":night,
                 "quota_left":quotas,
                 "peaks":peaks,
-                "ideas":plan::queue(&arenas, night)?,
+                "recent_explore":plan::recent_explore(&arenas,runner)?,
                 "closed_families":arena::closed_families(&arenas)?,
                 "forward":promotion::status(&arenas, None)?["forward_tests"],
                 "budget":{"variants_left":limits.variants.saturating_sub(spent.variants),
@@ -579,92 +498,48 @@ pub(crate) fn execute_with(
                 "evidence_only":true,"execution_authorized":false,
             }))
         }
-        MemoryOp::IdeaUpdate(a) => {
-            arenas.idea(a.idea_id)?.ok_or("research_idea_unknown")?;
-            arenas.update_idea(a.idea_id, a.status, Some(&a.note), now)?;
-            Ok(json!({"idea_id":a.idea_id,"status":a.status,"recorded":true}))
-        }
         MemoryOp::History(a) => {
             let findings = store.findings(&FindingQuery {
+                kind: None,
                 arena: a.arena.map(ArenaId::as_str),
                 family: a.family,
                 candidate_id: a.candidate_id,
                 before_id: a.before_id,
-                limit: a.limit.unwrap_or(10).min(20),
+                limit: a.limit.unwrap_or(10),
             })?;
-            let ideas: Vec<Value> = arenas
-                .ideas(
-                    a.arena,
-                    &[
-                        IdeaStatus::Open,
-                        IdeaStatus::Testing,
-                        IdeaStatus::Promising,
-                        IdeaStatus::Exhausted,
-                        IdeaStatus::Blocked,
-                    ],
-                )?
-                .into_iter()
-                .rev()
-                .take(20)
-                .map(|(id, i)| {
-                    json!({"idea_id":id,"arena":i.arena,"move":i.move_kind,
-                    "hypothesis":i.hypothesis,"status":i.status,"note":i.note,"night":i.night_id})
-                })
-                .collect();
+            let candidate = if let Some(id) = a.candidate_id {
+                let c = arenas
+                    .candidate(id)?
+                    .filter(|c| a.arena.is_none_or(|arena| arena == c.arena))
+                    .ok_or("research_candidate_unknown")?;
+                let params: Value = serde_json::from_slice(&store.object(&c.params_sha256)?)?;
+                let explore = arenas.latest_scored(id, nivra_core::research::Tier::Explore)?;
+                Some(
+                    json!({"candidate_id": id, "arena":c.arena, "parent_candidate":c.parent_id,
+                    "source_path":c.source_path, "source_sha256":c.source_sha256,
+                    "params":super::transcript::redact(&params),"explore":explore}),
+                )
+            } else {
+                None
+            };
             Ok(json!({
+                "candidate":candidate,
                 "findings":findings,
-                "ideas":ideas,
                 "events":arenas.events(a.arena, 20)?,
                 "next_before_id":findings.last().map(|f| f.id),
                 "evidence_only":true,"execution_authorized":false,
             }))
-        }
-        MemoryOp::Idea(a) => {
-            let grant = goal()?;
-            if !settings.arena(a.arena).enabled {
-                return Err("arena_disabled".into());
-            }
-            if let Some(parent) = a.parent_candidate
-                && arenas.candidate(parent)?.is_none_or(|c| c.arena != a.arena)
-            {
-                return Err("research_parent_unavailable".into());
-            }
-            let id = arenas.create_idea(&ArenaIdea {
-                night_id: Some(grant.night),
-                arena: a.arena,
-                path: a.idea_path,
-                family_hint: a.family_hint,
-                move_kind: a.move_kind,
-                hypothesis: a.hypothesis,
-                falsifier: a.falsifier,
-                parent_candidate: a.parent_candidate,
-                grid: None,
-                max_variants: None,
-                status: IdeaStatus::Open,
-                note: None,
-                created_ms: now,
-                updated_ms: now,
-            })?;
-            Ok(json!({"idea_id":id,"arena":a.arena,
-                "quota_left":arena::quota_left(&arenas, grant.night, a.arena)?}))
         }
         MemoryOp::Finding(a) => {
             let candidate = match a.candidate_id {
                 Some(id) => Some(arenas.candidate(id)?.ok_or("research_candidate_unknown")?),
                 None => None,
             };
-            let idea = match a.idea_id {
-                Some(id) => Some(arenas.idea(id)?.ok_or("research_idea_unknown")?),
-                None => None,
-            };
-            let arena = candidate
-                .as_ref()
-                .map(|c| c.arena)
-                .or(idea.as_ref().map(|i| i.arena));
+            let arena = candidate.as_ref().map(|c| c.arena);
             let finding = store.record_finding(&NewFinding {
                 arena: arena.map(ArenaId::as_str),
                 candidate_id: a.candidate_id,
-                idea_id: a.idea_id,
+                idea_id: None,
                 family: candidate.as_ref().and_then(|c| c.family),
                 kind: &a.kind,
                 claim: &a.observation,

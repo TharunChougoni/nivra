@@ -739,6 +739,38 @@ refused an action and which numbers it compared.
 `nivra agent-turn --config PAPER_CONFIG --lane desk --dry` prints the
 current brief and tools without calling a model.
 
+For an intraday sleeve with no trades, inspect `strategy_execution` in the
+dashboard summary (and its `options` block for options). Check the selected
+strategy, entry gates and coverage first. `observation_skips` counts ready
+observations that could not call the strategy; `last_observation_skip` gives
+the most recent reason and timestamp. These are process-local history, not a
+current blocker: compare the timestamp with `last_call_at_ms` and current
+coverage. Options coverage already reports current spot, chain and
+affordability problems. A later quote can trigger another observation.
+
+If `calls` rises, compare it with `failures` and `no_action_calls`. The latter
+counts successful replies with an empty action list. For cash, compare
+`last_feature_counts` with `last_prospects` from the last call. An absent
+feature has zero rows. Check several observations because one sample can
+miss a signal. For example, `intraday_absorption_reversal` skips a row
+without `rel_volume_tod`, `session_vwap`, `circuit_distance_bps` or any of
+its other required inputs. Check history coverage before changing a filter.
+If the strategy returned actions, read `actions`, `refusals` and `fills`.
+
+To reproduce a shipped fallback on the local staging partition, build the
+workspace binaries, then run the following from the repository root.
+
+```sh
+source .qa/env.sh
+target/debug/nivra-tools qa-smoke --intraday-strategy intraday_absorption_reversal \
+  --allow-zero-trades --output .qa/absorption-diagnostic.json
+```
+
+The flag lets a quiet baseline finish the diagnostic. It leaves qualification
+thresholds intact. Inspect `checks.cash_intraday_validate` for the replay mode,
+calls, signals, entry refusals, superseded exits and gate result. This tests
+the archived sample. Current paper activity still requires the session book.
+
 ## Read controller latency
 
 The controller times its pass phases in microseconds and keeps one log2

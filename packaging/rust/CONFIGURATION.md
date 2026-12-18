@@ -563,11 +563,10 @@ review. The block is operational: it never enters the planner policy hash.
 | `forward.reject_alpha` | `0.05` | (0, 0.5) | Pocock false-reject budget through the required session count. Drawdown and failure checks continue afterward |
 | `forward.drawdown_multiple` | `2.0` | 1 to 20 | Forward drawdown cap relative to Validate drawdown (clamped by `forward.max_drawdown_bps`) |
 | `forward.probation_when_empty` | `true` | | When an arena has 0 eligible versions, allow its best `forward` version on the desk menu labelled `probation` |
-| `replans_per_day` | `2` | 0 to 10 | Automatic re-plans per logical night when the idea queue empties with >90 min and budget remaining |
 | `day.variants` | `30` | 1 to 1000 | Total Explore evaluations per logical night split into hard per-arena quotas |
-| `day.turns` | `60` | 1 to 1000 | Autonomous turns per IST day, reviews included. Unanswered turns do not count |
-| `day.calls` | `200` | 1 to 100000 | Billed model calls per IST day |
-| `day.usd` | `8.0` | above 0 to 1000 | Model cost per IST day in USD |
+| `day.turns` | `60` | 1 to 1000 | Research and review turns per logical night. Unanswered turns do not count |
+| `day.calls` | `200` | 1 to 100000 | Research and review model calls per logical night |
+| `day.usd` | `8.0` | above 0 to 1000 | Research and review model cost per logical night in USD |
 | `day.compute_minutes` | `360` | 1 to 1440 | Evaluator compute budget split across arenas by deficit |
 | `turn.calls` | `8` | 1 to 10000 | Worst-case calls reserved before each turn |
 | `turn.usd` | `0.4` | above 0 to `day.usd` | Worst-case cost reserved before each turn |
@@ -578,7 +577,7 @@ review. The block is operational: it never enters the planner policy hash.
 | `max_consecutive_failures` | `2` | 1 to 10 | Infrastructure failures in a night that pause the loop |
 | `idle_poll_ms` | `300000` | 10000 to 3600000 | Poll interval while waiting |
 | `skill_review` | `true` | | Review learned skill drafts on the review lane |
-| `plan` | absent | `{"model": {"provider", "id", "thinking"}}` | Run a structured JSON `plan` turn (and up to `replans_per_day` re-plans) on this model. The planner receives one live status card per arena and outputs validated arena ideas within tonight's quotas |
+| `plan` | absent | `{"model": {"provider", "id", "thinking"}}` | Ask once per logical night for a Markdown memo. The host passes the memo to each goal turn. Without this key or a usable response, the researcher starts from the shipped skills. |
 
 Run `nivra research-loop migrate --config PAPER_CONFIG` before starting an upgraded
 controller on an existing v2 `research.sqlite`: it creates a backup snapshot,

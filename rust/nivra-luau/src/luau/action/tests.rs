@@ -195,6 +195,100 @@ fn an_action_script_sees_the_observation_exactly_and_cannot_change_it() {
     // A failed input leaves no part of itself behind.
     assert_eq!(vm.on_observation(&options()), Ok(vec![]));
     reused_tables_show_each_call_as_new_ones_would();
+
+    // Worked guide examples must compile and produce valid actions in the real VM.
+    let guide = include_str!("../../../../../agent/skills/strategy-abi/SKILL.md");
+    let blocks: Vec<&str> = guide
+        .split("```luau\n")
+        .skip(1)
+        .filter_map(|rest| rest.split("\n```").next())
+        .collect();
+    assert_eq!(blocks.len(), 3, "guide must have 3 worked luau examples");
+    let cash_source = blocks
+        .iter()
+        .copied()
+        .find(|block| block.contains("fnum(row.features"))
+        .expect("cash action example");
+    let options_source = blocks
+        .iter()
+        .copied()
+        .find(|block| block.contains("local view, p = obs.options"))
+        .expect("options action example");
+
+    let mut doc_cash_vm = ActionVm::load(cash_source, "{}", BUDGET).unwrap();
+    let mut doc_cash_obs = cash();
+    doc_cash_obs.prospects[0].features = vec![
+        ("price", 101.0),
+        ("move_bps", 80.0),
+        ("session_vwap", 100.0),
+    ];
+    let cash_actions = doc_cash_vm.on_observation(&doc_cash_obs).unwrap();
+    assert_eq!(cash_actions.len(), 1);
+    let buy = &cash_actions[0];
+    assert_eq!(buy.side, ActionSide::Buy);
+    assert_eq!(buy.instrument_key, "NSE_EQ|A");
+    assert!(buy.units.is_none());
+    assert!(buy.limit_price_paise.unwrap() > 0);
+    assert!(buy.exit_intent.stop_paise.unwrap() < 10_000);
+    assert!(buy.exit_intent.target_paise.unwrap() > buy.limit_price_paise.unwrap());
+    assert!(buy.exit_intent.time_ms.unwrap() > doc_cash_obs.at_ms);
+
+    let mut doc_options_vm = ActionVm::load(options_source, "{}", BUDGET).unwrap();
+    let mut doc_options_obs = options();
+    doc_options_obs.positions.clear();
+    doc_options_obs.instruments[0].lot_size = 65;
+    doc_options_obs.quotes[0].1.ask_paise = Some(10_020);
+    doc_options_obs.quotes[0].1.bid_paise = Some(10_000);
+    let view = doc_options_obs.options.as_mut().unwrap();
+    view.spot_paise = 2_608_000;
+    view.days_to_expiry = 3;
+    view.expiry_day = false;
+    view.entries_today = 0;
+    view.spot_bars = std::borrow::Cow::Owned(vec![
+        ActionSpotBar {
+            minute: 557,
+            open_paise: 2_598_000,
+            high_paise: 2_600_200,
+            low_paise: 2_597_900,
+            close_paise: 2_600_000,
+        },
+        ActionSpotBar {
+            minute: 558,
+            open_paise: 2_600_000,
+            high_paise: 2_602_200,
+            low_paise: 2_599_900,
+            close_paise: 2_602_000,
+        },
+        ActionSpotBar {
+            minute: 559,
+            open_paise: 2_602_000,
+            high_paise: 2_604_200,
+            low_paise: 2_601_900,
+            close_paise: 2_604_000,
+        },
+        ActionSpotBar {
+            minute: 560,
+            open_paise: 2_604_000,
+            high_paise: 2_608_200,
+            low_paise: 2_603_900,
+            close_paise: 2_608_000,
+        },
+    ]);
+    let row = &mut view.rows[0];
+    row.option = OptionKind::Call;
+    row.offset = 0;
+    row.quote_age_ms = 0;
+    row.depth_lots = 12;
+    row.affordable_lots = 2;
+    row.round_trip_cost_bps = 45.5;
+    let option_actions = doc_options_vm.on_observation(&doc_options_obs).unwrap();
+    assert_eq!(option_actions.len(), 1);
+    let option_buy = &option_actions[0];
+    assert_eq!(option_buy.side, ActionSide::Buy);
+    assert_eq!(option_buy.instrument_key, "NSE_EQ|A");
+    assert!(option_buy.units.is_none());
+    assert!(option_buy.exit_intent.stop_paise.unwrap() > 0);
+    assert!(option_buy.exit_intent.target_paise.unwrap() > option_buy.limit_price_paise.unwrap());
 }
 
 /// Every table reachable from `value` with its keys sorted, after checking

@@ -42,6 +42,9 @@ pub struct Args {
     /// Allow a shipped baseline to report zero trades without failing the smoke run.
     #[arg(long, default_value_t = false)]
     pub allow_zero_trades: bool,
+    /// Shipped cash action strategy to replay on the intraday validation partition.
+    #[arg(long, default_value = "intraday_liquidity_surge")]
+    pub intraday_strategy: String,
 }
 
 /// The git revision and dirty flag the smoke ran from, for the report.
@@ -344,8 +347,9 @@ pub fn run(args: &Args) -> Result<()> {
 
         // 3. cash_intraday Validate + Library::register_intraday
         let t0 = Instant::now();
-        let intra_strat = reference::action("intraday_liquidity_surge")
-            .ok_or("qa_missing_intraday_liquidity_surge")?;
+        let intra_strat = reference::action(&args.intraday_strategy)
+            .filter(|a| a.sleeve == nivra_core::book::SleeveId::CashIntraday)
+            .ok_or("qa_intraday_strategy_invalid")?;
         let intra_p = arenas
             .active_partition(ArenaId::CashIntraday)?
             .ok_or("qa_intraday_partition_missing")?;
@@ -449,6 +453,7 @@ pub fn run(args: &Args) -> Result<()> {
                 "gate_reason": intra_gate_reason,
                 "registered_id": intra_id,
                 "mode": intra_ran.diagnostics.get("mode"),
+                "diagnostics": intra_ran.diagnostics,
             }),
         );
 

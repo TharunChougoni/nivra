@@ -10,7 +10,7 @@ const LEAD: &[&str] = &[
     "kind",
     "instructions",
     "continuing_instructions",
-    "night_plan",
+    "guidance",
     "executor_task",
     "continuing",
 ];
@@ -29,91 +29,14 @@ pub(crate) fn render(brief: &Value) -> String {
     if let Some(task) = brief["instructions"].as_str() {
         let _ = writeln!(out, "## Your task\n\n{}\n", task.trim());
     }
-    if let Some(plan) = brief["night_plan"].as_object() {
-        out.push_str("## Tonight's plan\n\n");
-        if let Some(text) = plan.get("use").and_then(Value::as_str) {
-            let _ = writeln!(out, "{text}\n");
-        }
-        if let Some(path) = plan.get("path").and_then(Value::as_str) {
-            let _ = writeln!(out, "Plan file: `{path}`\n");
-        }
-        let ideas: Vec<&str> = plan
-            .get("ideas")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        if !ideas.is_empty() {
-            out.push_str("Idea files to read:\n\n");
-            for idea in ideas {
-                let _ = writeln!(out, "- `{idea}`");
-            }
-            out.push('\n');
-        }
-        if let Some(text) = plan.get("text").and_then(Value::as_str)
-            && !continuing
-        {
-            let _ = writeln!(out, "### The plan\n\n{}\n", text.trim());
-        }
+    if let Some(text) = brief["guidance"].as_str() {
+        let _ = writeln!(out, "## Tonight’s guidance (hypotheses only)\n\n{text}\n");
     }
-    if continuing {
-        if let Some(text) = brief["continuing_instructions"].as_str() {
-            let _ = writeln!(out, "## Where you are\n\n{}\n", text.trim());
-        }
-        let closed: Vec<&str> = brief["closed_families"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        if !closed.is_empty() {
-            let _ = writeln!(
-                out,
-                "## Closed families\n\nThese families ended on repeated rejects and `evaluate` refuses them; build on a different mechanism: {}.\n",
-                closed.join(", ")
-            );
-        }
-        out.push_str("## Live status\n\n");
-        if let Some(night) = brief["night"].as_str() {
-            let _ = writeln!(out, "Night: `{night}`\n");
-        }
-        if let Some(quota) = brief["quota_left"].as_object() {
-            out.push_str("Quota left tonight:\n");
-            for (arena, left) in quota {
-                let value = scalar(left).unwrap_or_else(|| left.to_string());
-                let _ = writeln!(out, "- {arena}: {value}");
-            }
-            out.push('\n');
-        }
-        let ideas = brief["ideas"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        if ideas.is_empty() {
-            out.push_str("Open directions: none remain. Record a new direction with `idea_record` or let the host re-plan.\n\n");
-        } else {
-            out.push_str("Open directions:\n");
-            for idea in ideas {
-                let mut parts = Vec::new();
-                if let Some(id) = idea["idea_id"].as_i64() {
-                    parts.push(format!("#{id}"));
-                }
-                for (key, label) in [
-                    ("arena", "arena"),
-                    ("family_hint", "family_hint"),
-                    ("status", "status"),
-                    ("max_variants", "max_variants"),
-                ] {
-                    if let Some(value) = scalar(&idea[key]) {
-                        parts.push(format!("{label}: {value}"));
-                    }
-                }
-                let _ = writeln!(out, "- {}", parts.join(" · "));
-            }
-            out.push('\n');
-        }
-        if brief["idle_goal_turns"].as_i64().unwrap_or(0) > 0 {
-            out.push_str("## No progress\n\nThe previous research turn made no progress. Do not return another no-tool \"state unchanged\" or \"hold\" answer. Run an evaluation with `evaluate`, update or exhaust an idea with `idea_update`, or record a new direction with `idea_record`.\n\n");
-        }
-        return out;
+    if continuing && let Some(text) = brief["continuing_instructions"].as_str() {
+        let _ = writeln!(out, "## Where you are\n\n{text}\n");
+    }
+    if brief["idle_goal_turns"].as_i64().unwrap_or(0) > 0 {
+        out.push_str("## No progress\n\nThe last turn added no scored Explore result or validation claim. Diagnose the blocker and test a distinct change in a ready arena. A repeat, a note or an invalid Explore run cannot advance the search.\n\n");
     }
     if let Some(task) = brief["executor_task"].as_str() {
         let _ = writeln!(
@@ -142,6 +65,12 @@ pub(crate) fn render(brief: &Value) -> String {
 
 /// `trial_cap` reads as `Trial cap`.
 fn label(key: &str) -> String {
+    if nivra_core::research::ArenaId::ALL
+        .iter()
+        .any(|a| a.as_str() == key)
+    {
+        return key.to_owned();
+    }
     let mut text = key.replace('_', " ");
     if let Some(first) = text.get(..1) {
         let upper = first.to_uppercase();

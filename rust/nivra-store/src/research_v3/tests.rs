@@ -308,13 +308,16 @@ fn last_validation_slot_is_claimed_before_read_and_rolls_back_on_error() -> Resu
     let other = s.authorize_validate(b, &gates, 5)?;
     s.db.execute_batch("CREATE TRIGGER fail_exposure BEFORE INSERT ON data_exposure BEGIN SELECT RAISE(ABORT,'failed'); END;")?;
     assert!(s.reserve_evaluation(&grant, 6).is_err());
+    assert_eq!(s.research_progress()?, (2, 0));
     s.db.execute_batch("DROP TRIGGER fail_exposure")?;
     s.reserve_evaluation(&grant, 6)?;
     assert_eq!(
         s.reserve_evaluation(&other, 6),
         Err(Error("look_budget_exhausted"))
     );
+    assert_eq!(s.research_progress()?, (2, 1));
     s.invalidate_validation(&grant, "failed", 7)?;
+    assert_eq!(s.research_progress()?, (2, 1));
     assert!(!s.look(partition_id, a.candidate_id)?.unwrap().passed);
     assert_eq!(
         s.reserve_evaluation(&other, 8),

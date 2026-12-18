@@ -9,11 +9,10 @@ use crate::runtime::{Config, Result};
 use chrono::{Months, NaiveDate};
 use nivra_core::finance::Amount;
 use nivra_core::research::*;
-use nivra_core::time::ist_date;
 use nivra_store::research_memory::Store;
 use nivra_store::research_v3::{
-    ActivePartition, ArenaStore, Candidate, CandidateRow, EvaluationKey, EvaluationRow, IdeaStatus,
-    Promotion, ResearchEvent, Score, TierGrant,
+    ActivePartition, ArenaStore, Candidate, CandidateRow, EvaluationKey, EvaluationRow, Promotion,
+    ResearchEvent, Score, TierGrant,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -217,10 +216,9 @@ pub(crate) fn ensure_partitions(
 pub(crate) struct EvaluateArgs {
     pub arena: ArenaId,
     pub source_path: String,
-    /// A JSON object encoded as a string.
-    pub params: String,
+    pub params: Value,
+    #[serde(default)]
     pub parent_candidate: Option<i64>,
-    pub idea_id: Option<i64>,
 }
 
 /// The JSON blob kept beside a score: the evidence the gates read, the
@@ -308,6 +306,8 @@ fn compact_summary(summary: &Value, failures: u64) -> Value {
         "worst_drawdown",
         "yearly",
         "strategy_failures",
+        "calls",
+        "superseded_exits",
         "proxy",
         "fills",
         "double_spread_fills",
@@ -324,6 +324,9 @@ fn compact_summary(summary: &Value, failures: u64) -> Value {
     {
         let mut compact = serde_json::Map::new();
         for key in [
+            "calls",
+            "superseded_exits",
+            "buy_signals",
             "net_pnl",
             "max_drawdown_bps",
             "trades",
@@ -469,29 +472,36 @@ pub(crate) fn count(
     Ok(())
 }
 
-/// A repeat answer for a candidate whose behavior already matches a scored
-/// candidate on this partition.
-fn duplicate_report(
+/// Return the original score and recheck the current validation allowance.
+fn repeat_report(
+    x: &Ctx<'_>,
     arenas: &ArenaStore,
     partition: &ActivePartition,
-    duplicate: &EvaluationRow,
+    key: EvaluationKey<'_>,
+    scored: &EvaluationRow,
 ) -> Result<Value> {
-    let (evidence, summary) = evidence_and_summary_of(duplicate.evidence_blob.as_deref())?;
+    let (evidence, summary) = evidence_and_summary_of(scored.evidence_blob.as_deref())?;
     let compact = compact_summary(&summary, evidence.failures);
     let mut answer = report(
+        x,
         arenas,
         partition,
         &ReportInput {
-            candidate_id: duplicate.candidate_id,
+            key: EvaluationKey {
+                candidate_id: scored.candidate_id,
+                ..key
+            },
             evidence: &evidence,
             summary: compact,
-            passed: duplicate.verdict.as_deref() == Some("pass"),
-            reason: duplicate.reason.as_deref().unwrap_or(""),
+            passed: scored.verdict.as_deref() == Some("pass"),
+            reason: scored.reason.as_deref().unwrap_or(""),
             diagnostics: Value::Null,
         },
     )?;
     answer["repeat"] = json!(true);
-    answer["duplicate_of_candidate"] = json!(duplicate.candidate_id);
+    if scored.candidate_id != key.candidate_id {
+        answer["duplicate_of_candidate"] = json!(scored.candidate_id);
+    }
     Ok(answer)
 }
 
@@ -511,107 +521,64 @@ pub(crate) fn evaluate(
     let partition = arenas
         .active_partition(a.arena)?
         .ok_or("partition_missing")?;
-    let source = super::read_script(x.c, x.cfg, &a.source_path)?;
-    let params: Value = serde_json::from_str(&a.params).map_err(|_| "research_params_invalid")?;
-    if !params.is_object() {
+    if !a.params.is_object() {
         return Err("research_params_invalid".into());
     }
-    let idea = match a.idea_id {
-        Some(id) => Some(
-            arenas
-                .idea(id)?
-                .filter(|idea| idea.arena == a.arena)
-                .ok_or("research_idea_unknown")?,
-        ),
+    let engine = x.runner.engine_sha256(a.arena);
+    // A missing parent would make paired folds compare against zero. Refuse
+    // before freezing lineage, reserving a variant or running the evaluator.
+    let parent_evidence = match a.parent_candidate {
+        Some(parent) => {
+            let score = arenas
+                .evaluation(parent, partition.id, Tier::Explore)?
+                .filter(|e| e.state == "scored" && e.engine_sha256 == engine)
+                .ok_or("research_parent_unavailable")?;
+            Some(evidence_of(score.evidence_blob.as_deref())?)
+        }
         None => None,
     };
+    let params = &a.params;
+    let source = super::read_script(x.c, x.cfg, &a.source_path)?;
     let source_sha256 = store.put_object(source.as_bytes())?;
-    let params_sha256 = store.put_object(&canonical(&params)?)?;
-    let engine = x.runner.engine_sha256(a.arena);
-    if let (Some(id), Some(max)) = (a.idea_id, idea.as_ref().and_then(|i| i.max_variants)) {
-        let repeat = match arenas.candidate_for(a.arena, &source_sha256, &params_sha256)? {
-            Some(candidate_id) => {
-                match arenas.evaluation(candidate_id, partition.id, Tier::Explore)? {
-                    Some(e) if e.engine_sha256 == engine && e.state == "scored" => true,
-                    Some(e) if e.engine_sha256 == engine && e.state == "invalid" => e
-                        .reason
-                        .as_deref()
-                        .and_then(duplicate_target)
-                        .is_some_and(|duplicate| {
-                            arenas
-                                .evaluation(duplicate, partition.id, Tier::Explore)
-                                .ok()
-                                .flatten()
-                                .is_some_and(|d| d.engine_sha256 == engine && d.state == "scored")
-                        }),
-                    _ => false,
-                }
-            }
-            None => false,
-        };
-        let used = arenas.idea_variants_used(id)?;
-        if !repeat && used >= max {
-            let body = json!({"max_variants": max, "used": used, "remaining": 0});
-            event(
-                arenas,
-                ResearchEvent {
-                    night_id: Some(night),
-                    arena: Some(a.arena),
-                    entity_kind: "idea",
-                    entity_id: &id.to_string(),
-                    event_kind: "idea_variants_spent",
-                    reason: Some("idea_variants_spent"),
-                    body: Some(&body),
-                    at_ms: x.now,
-                },
-            );
-            return Err("idea_variants_spent".into());
-        }
-    }
-    let parent = a
-        .parent_candidate
-        .or(idea.as_ref().and_then(|i| i.parent_candidate));
+    let params_sha256 = store.put_object(&canonical(params)?)?;
     let candidate_id = arenas
         .freeze_candidate(&Candidate {
             arena: a.arena,
             source_path: &a.source_path,
             source_sha256: &source_sha256,
             params_sha256: &params_sha256,
-            parent_id: parent,
-            idea_id: a.idea_id,
-            family_hint: idea.as_ref().and_then(|i| i.family_hint.as_deref()),
+            parent_id: a.parent_candidate,
+            idea_id: None,
+            family_hint: None,
             frozen_ms: x.now,
         })
-        .map_err(|_| "research_parent_unavailable")?;
+        .map_err(|_| "research_candidate_freeze_failed")?;
+    if arenas
+        .candidate(candidate_id)?
+        .ok_or("candidate_unknown")?
+        .parent_id
+        != a.parent_candidate
+    {
+        return Err("research_parent_mismatch".into());
+    }
+    let key = EvaluationKey {
+        candidate_id,
+        partition_id: partition.id,
+        engine_sha256: &engine,
+        lease_generation: generation,
+    };
     if let Some(done) = arenas.evaluation(candidate_id, partition.id, Tier::Explore)?
         && done.engine_sha256 == engine
     {
         match done.state.as_str() {
-            "scored" => {
-                let (evidence, summary) = evidence_and_summary_of(done.evidence_blob.as_deref())?;
-                let compact = compact_summary(&summary, evidence.failures);
-                let mut answer = report(
-                    arenas,
-                    &partition,
-                    &ReportInput {
-                        candidate_id,
-                        evidence: &evidence,
-                        summary: compact,
-                        passed: done.verdict.as_deref() == Some("pass"),
-                        reason: done.reason.as_deref().unwrap_or(""),
-                        diagnostics: Value::Null,
-                    },
-                )?;
-                answer["repeat"] = json!(true);
-                return Ok(answer);
-            }
+            "scored" => return repeat_report(x, arenas, &partition, key, &done),
             "invalid" => {
                 if let Some(dup_id) = done.reason.as_deref().and_then(duplicate_target)
                     && let Some(duplicate) = arenas
                         .evaluation(dup_id, partition.id, Tier::Explore)?
                         .filter(|e| e.state == "scored" && e.engine_sha256 == engine)
                 {
-                    return duplicate_report(arenas, &partition, &duplicate);
+                    return repeat_report(x, arenas, &partition, key, &duplicate);
                 }
                 let reason = done
                     .reason
@@ -626,25 +593,12 @@ pub(crate) fn evaluate(
         return Err("arena_quota_spent".into());
     }
     let key_text = format!("explore:{candidate_id}:{}:{engine}", partition.id);
-    if let Err(reason) =
-        store.reserve_variant(&key_text, ist_date(x.now), &x.settings.day_limits(), x.now)?
-    {
+    if let Err(reason) = store.reserve_variant(&key_text, night, &x.settings.day_limits(), x.now)? {
         return Err(reason.into());
     }
-    let key = EvaluationKey {
-        candidate_id,
-        partition_id: partition.id,
-        engine_sha256: &engine,
-        lease_generation: generation,
-    };
     let grant = TierGrant::explore(key);
     let evaluation = arenas.reserve_evaluation(&grant, x.now)?;
     count(arenas, night, &["explore", a.arena.as_str()], 1, x.now)?;
-    if let Some(id) = a.idea_id
-        && idea.as_ref().is_some_and(|i| i.status == IdeaStatus::Open)
-    {
-        let _ = arenas.update_idea(id, IdeaStatus::Testing, None, x.now);
-    }
     let gates = x.settings.gates_for(a.arena);
     let ran = match x.runner.run(
         x.c,
@@ -656,7 +610,7 @@ pub(crate) fn evaluate(
             settings: &s,
             gates: &gates,
             source: &source,
-            params: &params,
+            params,
         },
         x.stop,
     ) {
@@ -708,7 +662,7 @@ pub(crate) fn evaluate(
     if let Some(duplicate) = duplicate {
         arenas.discard_duplicate_evaluation(&grant, duplicate.candidate_id, x.now)?;
         count(arenas, night, &["explore", a.arena.as_str()], -1, x.now)?;
-        return duplicate_report(arenas, &partition, &duplicate);
+        return repeat_report(x, arenas, &partition, key, &duplicate);
     }
     series.push((candidate_id, candidate_returns));
     sharpes.extend(candidate_sharpe);
@@ -720,18 +674,10 @@ pub(crate) fn evaluate(
         .find(|g| g.contains(&candidate_id))
         .cloned()
         .unwrap_or_default();
-    let parent_evidence = match parent {
-        Some(parent) => arenas
-            .evaluation(parent, partition.id, Tier::Explore)?
-            .filter(|e| e.state == "scored" && e.engine_sha256 == engine)
-            .map(|e| evidence_of(e.evidence_blob.as_deref()))
-            .transpose()?,
-        None => None,
-    };
     let mut result = explore_gate(
         &ran.evidence,
         parent_evidence.as_ref(),
-        parent,
+        a.parent_candidate,
         &ledger,
         &gates,
     );
@@ -795,10 +741,11 @@ pub(crate) fn evaluate(
     );
     let summary = compact_summary(&ran.summary, ran.evidence.failures);
     let mut answer = report(
+        x,
         arenas,
         &partition,
         &ReportInput {
-            candidate_id,
+            key,
             evidence: &ran.evidence,
             summary,
             passed,
@@ -823,7 +770,7 @@ fn unscored_state(reason: &str) -> &'static str {
 }
 
 struct ReportInput<'a> {
-    candidate_id: i64,
+    key: EvaluationKey<'a>,
     evidence: &'a Evidence,
     summary: Value,
     passed: bool,
@@ -834,11 +781,12 @@ struct ReportInput<'a> {
 /// The Explore answer: the curve, its drawdowns and years, the gate and
 /// whether a validation look may be requested now.
 fn report(
+    x: &Ctx<'_>,
     arenas: &ArenaStore,
     partition: &ActivePartition,
     input: &ReportInput<'_>,
 ) -> Result<Value> {
-    let candidate_id = input.candidate_id;
+    let candidate_id = input.key.candidate_id;
     let e = input.evidence;
     let candidate = arenas.candidate(candidate_id)?.ok_or("candidate_unknown")?;
     let (mean, sd) = e.daily_mean_sd();
@@ -848,10 +796,27 @@ fn report(
     }
     let worst = e.daily.iter().min_by_key(|d| d.1);
     let best = e.daily.iter().max_by_key(|d| d.1);
-    let looked = arenas.look(partition.id, candidate_id)?.is_some();
+    let validation_blocked = if input.passed {
+        validation_grant(x, arenas, partition, input.key)
+            .err()
+            .map(|e| e.0)
+    } else {
+        Some("explore_not_passed")
+    };
+    let parent = match candidate.parent_id {
+        Some(id) => arenas
+            .evaluation(id, partition.id, Tier::Explore)?
+            .filter(|p| p.state == "scored")
+            .map(|p| {
+                json!({"trades":p.trades,"net_pnl":p.net_pnl,"sharpe":p.sharpe,
+                "max_drawdown_bps":p.max_drawdown_bps,"verdict":p.verdict,"reason":p.reason})
+            }),
+        None => None,
+    };
     Ok(json!({
         "candidate_id":candidate_id,
         "arena":candidate.arena,
+        "parent_candidate":candidate.parent_id,"parent_comparison":parent,
         "partition":{"id":partition.id,"version":partition.version,"explore":partition.spec.explore,
             "looks_used":partition.looks_used,"look_budget":partition.look_budget},
         "verdict":if input.passed {"pass"} else {"reject"},
@@ -864,7 +829,8 @@ fn report(
         "scenarios":e.scenarios,
         "summary":input.summary,
         "diagnostics":input.diagnostics,
-        "can_request_validation":input.passed && !looked && partition.looks_used < partition.look_budget,
+        "can_request_validation":validation_blocked.is_none(),
+        "validation_blocked":validation_blocked,
         "evidence_only":true,"execution_authorized":false,
     }))
 }
@@ -874,6 +840,37 @@ fn report(
 /// The 1-bit answer a validation request returns to the model.
 pub(crate) fn one_bit(passed: Option<bool>, reason: &str) -> Value {
     json!({"passed":passed,"reason":reason})
+}
+
+/// Shared read-only check for Explore feedback and the actual request.
+/// Reservation rechecks the budget inside the write transaction.
+fn validation_grant<'a>(
+    x: &Ctx<'_>,
+    arenas: &ArenaStore,
+    partition: &ActivePartition,
+    key: EvaluationKey<'a>,
+) -> nivra_store::research_memory::Result<TierGrant<'a>> {
+    use nivra_store::research_memory::Error;
+    if arenas.look(partition.id, key.candidate_id)?.is_some() {
+        return Err(Error("look_already_used"));
+    }
+    let arena = partition.spec.arena;
+    if arena.slot().is_some()
+        && !partition
+            .spec
+            .validate
+            .iter()
+            .any(|r| partition.spec.historical_challenge(*r))
+    {
+        return Err(Error("options_challenge_unpinned"));
+    }
+    if arenas
+        .evaluation(key.candidate_id, partition.id, Tier::Validate)?
+        .is_some()
+    {
+        return Err(Error("validation_already_reserved"));
+    }
+    arenas.authorize_validate(key, &x.settings.gates_for(arena), x.now)
 }
 
 /// Ask for a validation look. Every refusal before the reservation costs no
@@ -905,26 +902,13 @@ pub(crate) fn request_validation(
     if !passed_explore {
         return Ok(one_bit(Some(false), "explore_not_passed"));
     }
-    if arenas.look(partition.id, candidate_id)?.is_some() {
-        return Ok(one_bit(Some(false), "look_already_used"));
-    }
-    if candidate.arena.slot().is_some()
-        && !partition
-            .spec
-            .validate
-            .iter()
-            .any(|r| partition.spec.historical_challenge(*r))
-    {
-        return Ok(one_bit(Some(false), "options_challenge_unpinned"));
-    }
     let key = EvaluationKey {
         candidate_id,
         partition_id: partition.id,
         engine_sha256: &engine,
         lease_generation: generation,
     };
-    let gates = x.settings.gates_for(candidate.arena);
-    let grant = match arenas.authorize_validate(key, &gates, x.now) {
+    let grant = match validation_grant(x, arenas, &partition, key) {
         Ok(grant) => grant,
         Err(error) => return Ok(one_bit(Some(false), error.0)),
     };
@@ -1225,8 +1209,8 @@ mod tests {
     use crate::runtime::planner::PlannerConfig;
     use chrono::Datelike;
     use nivra_core::book::SleeveId;
-    use nivra_core::research::{ArenaQuota, Evidence, ResearchMove, ResearchNight, ScenarioScore};
-    use nivra_store::research_v3::{ArenaIdea, ResearchDay};
+    use nivra_core::research::{ArenaQuota, Evidence, ResearchNight, ScenarioScore};
+    use nivra_store::research_v3::ResearchDay;
 
     fn date(text: &str) -> NaiveDate {
         text.parse().unwrap()
@@ -1452,10 +1436,41 @@ mod tests {
         )
     }
 
-    /// Cosmetic edits producing identical trades are repeats, ideas stop at
-    /// `max_variants`, and goal status reports PBO-closed families.
     #[test]
-    fn behavior_duplicates_idea_variants_and_goal_closed_families() -> Result<()> {
+    fn evaluate_variant_budget_stays_with_research_night_after_midnight() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut c = e2e_tests::config(dir.path());
+        c.sleeves = e2e_tests::test_sleeves("5000", "100000");
+        c.session = date("2026-12-11");
+        let cfg = planner(dir.path(), settings(json!({"day": {"variants": 1}})));
+        let before_midnight = ist("2026-12-11", 23, 59);
+        let after_midnight = ist("2026-12-12", 0, 1);
+        let grant = night(&c, &cfg, c.session, before_midnight);
+        let path = script(&c, &cfg);
+        let evaluate = |base, now| {
+            call(
+                &c,
+                &cfg,
+                grant,
+                "evaluate",
+                json!({"arena": "options:open", "source_path": &path,
+                    "params": {"base": base}}),
+                now,
+            )
+        };
+        assert_eq!(evaluate(40, before_midnight)?["verdict"], "pass");
+        assert_eq!(
+            evaluate(41, after_midnight)
+                .err()
+                .map(|error| error.to_string())
+                .as_deref(),
+            Some("day_variants_exhausted")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn evaluate_params_deduplicate_and_goal_reports_closed_families() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut c = e2e_tests::config(dir.path());
         c.sleeves = e2e_tests::test_sleeves("5000", "100000");
@@ -1465,25 +1480,6 @@ mod tests {
         let now = ist("2026-12-11", 22, 0);
         let g = night(&c, &cfg, sealed, now);
         let path = script(&c, &cfg);
-        let idea_id = {
-            let arenas = autoresearch::open_arena(&c)?;
-            arenas.create_idea(&ArenaIdea {
-                night_id: Some(g.night),
-                arena: ArenaId::OptionsOpen,
-                path: None,
-                family_hint: None,
-                move_kind: ResearchMove::NewFamily,
-                hypothesis: "Probe drift.".into(),
-                falsifier: "No edge after costs.".into(),
-                parent_candidate: None,
-                grid: None,
-                max_variants: Some(2),
-                status: IdeaStatus::Open,
-                note: None,
-                created_ms: now,
-                updated_ms: now,
-            })?
-        };
         let evaluate = |params: Value, at: i64| {
             call(
                 &c,
@@ -1491,11 +1487,35 @@ mod tests {
                 g,
                 "evaluate",
                 json!({"arena": "options:open", "source_path": &path,
-                    "params": params.to_string(), "parent_candidate": null,
-                    "idea_id": idea_id}),
+                    "params": params}),
                 at,
             )
         };
+        for invalid in [json!("{\"base\":40}"), json!([40]), Value::Null] {
+            assert_eq!(
+                evaluate(invalid, now).unwrap_err().to_string(),
+                "research_params_invalid"
+            );
+        }
+        for (field, value, expected) in [
+            ("idea_id", json!(1), "research_memory_args_invalid"),
+            ("parent_candidate", json!(0), "research_memory_args_invalid"),
+            (
+                "parent_candidate",
+                json!(999_999),
+                "research_parent_unavailable",
+            ),
+        ] {
+            let mut args = json!({"arena": "options:open", "source_path": &path,
+                "params": {"base": 40}});
+            args[field] = value;
+            assert_eq!(
+                call(&c, &cfg, g, "evaluate", args, now)
+                    .unwrap_err()
+                    .to_string(),
+                expected
+            );
+        }
         let first = evaluate(json!({"base": 40, "pattern": 0}), now)?;
         assert_eq!(first["verdict"], "pass", "{first}");
         let candidate = first["candidate_id"].as_i64().unwrap();
@@ -1532,19 +1552,76 @@ mod tests {
         );
         drop(rollup);
 
-        let third = evaluate(json!({"base": 41, "pattern": 1}), now + 2)?;
-        assert_eq!(third["verdict"], "pass", "{third}");
+        let child = |parent| {
+            call(
+                &c,
+                &cfg,
+                g,
+                "evaluate",
+                json!({"arena":"options:open","source_path":&path,
+            "params":{"base": 41,"pattern":1},"parent_candidate":parent}),
+                now + 2,
+            )
+        };
+        // A candidate with no comparable score must never become a zero baseline.
+        let unscored = autoresearch::open_arena(&c)?.freeze_candidate(&Candidate {
+            arena: ArenaId::OptionsOpen,
+            source_path: "scratch/old.luau",
+            source_sha256: "old-source",
+            params_sha256: "old-params",
+            parent_id: None,
+            idea_id: None,
+            family_hint: None,
+            frozen_ms: now,
+        })?;
+        assert_eq!(
+            child(unscored).unwrap_err().to_string(),
+            "research_parent_unavailable"
+        );
+        assert_eq!(
+            autoresearch::open_arena(&c)?
+                .arena_ledger(ArenaId::OptionsOpen)?
+                .0,
+            1
+        );
+        let third = child(candidate)?;
+        assert_eq!(third["parent_candidate"], candidate);
+        assert_eq!(
+            third["parent_comparison"]["trades"],
+            first["curve"]["trades"]
+        );
+        assert_eq!(third["verdict"], "reject", "{third}");
+        assert_eq!(third["reason"], "paired_folds_not_improved");
+        assert_eq!(third["can_request_validation"], false);
         assert_ne!(third["candidate_id"], candidate);
-        let fourth = evaluate(json!({"base": 42, "pattern": 2}), now + 3);
-        assert_eq!(fourth.unwrap_err().to_string(), "idea_variants_spent");
-        let repeat = evaluate(json!({"base": 40, "pattern": 0}), now + 4)?;
+        assert_eq!(
+            evaluate(json!({"base":41,"pattern":1}), now + 3)
+                .unwrap_err()
+                .to_string(),
+            "research_parent_mismatch"
+        );
+        let relabeled = call(
+            &c,
+            &cfg,
+            g,
+            "evaluate",
+            json!({"arena":"options:open","source_path":&path,
+                "params":{"base":40,"pattern":0,"cosmetic_note":"no-op edit"},
+                "parent_candidate":candidate}),
+            now + 3,
+        );
+        assert_eq!(
+            relabeled.unwrap_err().to_string(),
+            "research_parent_mismatch"
+        );
+        assert_eq!(child(candidate)?["repeat"], true);
+        let repeat = evaluate(json!({"pattern": 0, "base": 40}), now + 4)?;
         assert_eq!(
             (repeat["repeat"].clone(), repeat["candidate_id"].as_i64()),
             (json!(true), Some(candidate))
         );
         let mut arenas = autoresearch::open_arena(&c)?;
         assert_eq!(arenas.arena_ledger(ArenaId::OptionsOpen)?.0, 2);
-        assert_eq!(arenas.idea_variants_used(idea_id)?, 2);
 
         // Seed a PBO-closed family on the active partition and read it through
         // goal_status.

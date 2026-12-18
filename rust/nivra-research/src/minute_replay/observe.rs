@@ -501,6 +501,7 @@ impl Lane {
             costs: self.costs,
         };
         let mut obs = obs;
+        self.diagnostics.calls += 1;
         let result = self.script.call(&obs);
         for (idx, p) in prospect_map.drain(..).zip(obs.prospects.iter_mut()) {
             feature_pool[idx] = std::mem::take(&mut p.features);
@@ -538,14 +539,15 @@ impl Lane {
                         self.pending = Some(Pending {
                             due: at + i64::try_from(r.decision_latency_ms)?,
                             instruments: shown,
+                            held_at_signal: self.book.positions.keys().cloned().collect(),
                             intents: actions.into_iter().map(Intent::from).collect(),
                         });
                     }
                     Ok(_) => (),
-                    Err(_) => self.failures += 1,
+                    Err(code) => self.diagnostics.failure(code),
                 }
             }
-            Err(_) => self.failures += 1,
+            Err(error) => self.diagnostics.failure(error.code.as_str()),
         }
         Ok(())
     }

@@ -170,7 +170,10 @@ function flattenArenaHistory(traj: DashboardArenaTrajectory | undefined): {
     scored += part.scored;
     passed += part.passed;
     if (part.points.length > 0) {
-      markers.push({ index: points.length, label: `v${part.partition_version}` });
+      markers.push({
+        index: points.length,
+        label: `v${part.partition_version}`,
+      });
       for (const pt of part.points) {
         points.push(pt);
         if (
@@ -225,23 +228,26 @@ function NightDetail({ night }: { night: ResearchNight }) {
         <Chip tone="neutral" className="num">
           {t.turns}: {count(night.goal_turns)}
         </Chip>
-        {plan && (
-          <>
-            <Chip tone="neutral" className="num">
-              {RESEARCH.admittedIdeas}: {count(plan.idea_ids.length)}
-            </Chip>
-            {plan.refused.length > 0 && (
-              <Chip tone="warn" className="num">
-                {RESEARCH.refusedIdeas}: {count(plan.refused.length)}
-              </Chip>
-            )}
-            {plan.replans > 0 && (
+        {plan &&
+          (plan.idea_ids.length > 0 ||
+            plan.refused.length > 0 ||
+            plan.replans > 0) && (
+            <>
               <Chip tone="neutral" className="num">
-                {STRATEGIES.replans}: {count(plan.replans)}
+                {RESEARCH.admittedIdeas}: {count(plan.idea_ids.length)}
               </Chip>
-            )}
-          </>
-        )}
+              {plan.refused.length > 0 && (
+                <Chip tone="warn" className="num">
+                  {RESEARCH.refusedIdeas}: {count(plan.refused.length)}
+                </Chip>
+              )}
+              {plan.replans > 0 && (
+                <Chip tone="neutral" className="num">
+                  {STRATEGIES.replans}: {count(plan.replans)}
+                </Chip>
+              )}
+            </>
+          )}
       </div>
       {night.blocking_reason && (
         <p className="text-dense text-warn">
@@ -349,8 +355,7 @@ export function ProgressPage() {
   const [selectedNightKey, setSelectedNightKey] = useState<string | null>(null);
 
   const selectedNight = useMemo(
-    () =>
-      nights.find((d) => d.night === selectedNightKey) ?? nights[0] ?? null,
+    () => nights.find((d) => d.night === selectedNightKey) ?? nights[0] ?? null,
     [nights, selectedNightKey],
   );
 
@@ -419,8 +424,10 @@ export function ProgressPage() {
                   ? d.arenas.reduce((s, a) => s + (a.explore_spent || 0), 0)
                   : d.backtests.total;
                 const promoted =
-                  d.arenas?.reduce((s, a) => s + (a.promoted_forward || 0), 0) ??
-                  0;
+                  d.arenas?.reduce(
+                    (s, a) => s + (a.promoted_forward || 0),
+                    0,
+                  ) ?? 0;
                 return (
                   <button
                     key={d.night}
@@ -481,7 +488,10 @@ export function ProgressPage() {
       </div>
 
       {/* 2. 5-arena trajectories across partitions */}
-      <Panel title={RESEARCH.trajectories} description={RESEARCH.trajectoriesHint}>
+      <Panel
+        title={RESEARCH.trajectories}
+        description={RESEARCH.trajectoriesHint}
+      >
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
           {ARENA_ORDER.map((id: ArenaId) => {
             const traj = trajectories.find((x) => x.arena === id);

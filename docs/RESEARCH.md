@@ -3,22 +3,18 @@
 Research writes and tests strategies away from the paper book. Nothing here
 places an order or changes a running session.
 
-A strategy is one of two kinds of script:
-
-- A **bar strategy** (`archive_bars_luau_v1`) sets target holdings on archived
-  bars. It runs in research only.
-- An **action strategy** (`strategy_actions_luau_v1`) returns buys, sells and exit
-  revisions. It runs in an after-cost replay, an accepted version is
-  registered in the action-strategy library, and when `strategy_execution` is
-  enabled the paper controller runs the active version on every scan. See
-  [direction](DIRECTION.md).
+Use a **bar strategy** (`archive_bars_luau_v1`) to set cash swing targets.
+Use an **action strategy** (`strategy_actions_luau_v1`) for intraday cash
+and options buys, sells and exit revisions. The desk selects among allowed
+versions. The paper controller owns execution and protection.
 
 | Stage | What runs today | Where |
 | --- | --- | --- |
 | Write | The research lane writes `strategies/<name>/draft.luau` in the workspace | [Workspace](#workspace) |
 | Test | The research lane checks a script with `nivra strategy-check` | [Check a strategy](#check-a-strategy) |
-| Backtest | An action strategy trades a recorded quote tape, or archived bars, after costs | [Action strategies](#action-strategies) |
-| Accept | An accepted replay registers the action strategy with no operator step | [Acceptance and the library](#acceptance-and-the-library) |
+| Explore | Compare an experiment with its baseline on a frozen partition | [Autonomous research](#the-autonomous-research-loop) |
+| Validate | Spend a limited look on a passing candidate. The host handles promotion and registration | [Arena protocol](#arena-protocol-for-developers) |
+| Diagnose | Run a separate quote replay or bar job without registering a strategy | [Tool examples](RESEARCH_TOOLS.md) |
 | Analyse | Pre-registered analyses run in a contained worker | [Registered research jobs](#registered-research-jobs) |
 
 ## Workspace
@@ -35,13 +31,13 @@ rewrites `README.md`, a map of the tree, each time it opens the workspace.
 
 | Path | Contents | Written by |
 | --- | --- | --- |
-| `reference/strategies/` | Shipped strategies, costs and benchmark notes, refreshed on upgrade | host, read-only |
+| `reference/strategies/` | Shipped strategies, costs, benchmark notes and `RESEARCH_TOOLS.md`, refreshed on upgrade | host, read-only |
 | `strategies/<name>/STRATEGY.md` | Idea, regime fit, params and status: `draft`, `replayed`, `accepted`, `retired` or `fallback` | research |
 | `strategies/<name>/draft.luau`, `draft.json` | The working source and params | research |
 | `strategies/<name>/versions/<sha8>.luau`, `<sha8>.json` | Each source and params file the host backtested, named by the first 8 hex digits of its SHA-256 | host |
 | `strategies/<name>/replays/<id>.json` | Replay reports, and archive bar jobs with their verified result | host |
 | `strategies/<name>/live.md` | Live paper outcomes per session | host (not yet written; see below) |
-| `experiments/<campaign>/<n>/` | Each overnight loop experiment: `source.luau`, `params.json`, `experiment.json` with its state and verdict | host |
+| `experiments/` | Historical campaign exports | host |
 | `ideas/`, `findings/` | Exports of research memory | host (not yet written) |
 | `notes/<topic>.md` | Working notes, with the date inside; `notes/imported/<date>/` holds notes copied from old books | research |
 | `journal/<date>/` | `review.md` and `after-close.md` for that session | host |
@@ -66,8 +62,8 @@ version and the report under `strategies/<strategy>/`, or under the
 keeps the version when it accepts the call, so `replays/` is empty until a
 report lands. The result's `workspace.path` names the report file, or is null
 when there is no report, and `workspace.error` names a failed write; the
-backtest result itself is unchanged. The overnight loop writes each experiment when it
-reserves the trial and again after each step. The review and after-close
+backtest result itself is unchanged. The overnight loop records evaluations in
+`research.sqlite` and freezes source and parameters in its object store. The review and after-close
 turns' text also lands in `journal/<date>/`; the book keeps its own copy.
 `live.md` and the `ideas/` and `findings/` exports are reserved and not yet
 written.
@@ -100,15 +96,19 @@ host writes into a workspace.
 With `planner.autoresearch.enabled`, Rust runs a continuous five-arena research
 loop across all production slots: `cash_swing`, `cash_intraday`, `options:open`,
 `options:midday` and `options:afternoon`. Rust owns the arena ledger, frozen
-partitions, statistical gates, quotas and the clock; pi plans the logical night
-(`plan`) and works through queued arena ideas (`goal`), calling `evaluate`
-(Explore) and `request_validation` (Validate) inline inside the turn.
+partitions, statistical gates, quotas and the clock. A configured adviser
+(Astra) gives one Markdown memo. The researcher (DeepSeek) owns the search.
+The [search procedure](../agent/skills/autoresearch/SKILL.md),
+[Luau contract](../agent/skills/strategy-abi/SKILL.md) and
+[backtest discipline](../agent/skills/backtest-methodology/SKILL.md) ship
+with the agent. See the [tool examples](RESEARCH_TOOLS.md) and the
+[bounded verification checks](../verification/research/README.md).
 
 The record lives in `<sessions_root>/research/research.sqlite` (schema 7 / v3
 `STRICT` arena tables, WAL, foreign keys) beside immutable blobs in
 `research/objects/sha256/<digest>`: arenas, partitions, candidates, evaluations,
 looks, promotions, forward rows, `data_exposure`, `research_day`, `arena_idea`,
-findings, skill revisions, leases, IST-day budget reservations, lane jobs and
+findings, skill revisions, leases, logical-night budget reservations, lane jobs and
 desk decisions. On an existing v2 record, run
 `nivra research-loop migrate --config PAPER_CONFIG` to snapshot `research.sqlite`,
 preserve operational desk/lane/skill/finding history, create the five-arena
@@ -142,8 +142,8 @@ decoupled from `last_sealed`:
    still count after that point.
 3. Run queued `Validate` requests under a code-only `TierGrant` (recording
    `data_exposure`): 30% held-out instruments + validate block for cash
-   (`quote_replay` @ frozen 50 ms latency for `cash_intraday`, never
-   `minute_replay` alone), and both the recent block and
+   (`cash_intraday` uses recorded quotes when all validation sessions are
+   covered across at least eight ISO weeks, otherwise held-out minute replay), and both the recent block and
    `nifty_options_minute_2017` under normal and double host spread for options.
    Pin the historical manifest in each options arena's `release_refs`.
    Without that pin the host refuses validation before charging a look.
@@ -154,177 +154,130 @@ decoupled from `last_sealed`:
    accrue, code rolls the partition automatically while keeping
    `lifetime_trials` and `prior_effective_trials` monotonic.
 4. Review proposed skill drafts on the review lane when `skill_review` is true.
-5. Open the logical `research_day`, compute deficit-based hard per-arena quotas
-   (`allocate`, floor ≥ 1 per ready arena so none starves), and with
-   `autoresearch.plan` run a structured JSON `plan` turn (plus up to
-   `replans_per_day` automatic re-plans when the open idea queue empties with
-   >90 minutes and budget left). Astra receives one deterministic status card
-   per arena (champion/fallback baseline, forward-to-backtest drift, recent
-   demotions, `desk_grade`, open/closed families, `N` / `N_eff` / looks left,
-   and tonight's quota) and writes validated `arena_idea` rows.
-6. Run a `goal` turn pulling open `arena_idea` rows from SQLite and calling
-   `evaluate` (Explore tier, 70% explore instruments, correlation clustering
-   for `N_eff`, gating Deflated Sharpe ≥ `gates.min_dsr`) and
-   `request_validation` (returning only 1-bit `{passed, reason}`). An exhausted
-   or blocked arena never blocks the remaining ready arenas.
+5. Open the logical `research_day` and allocate hard per-arena quotas. If
+   `autoresearch.plan` is set, the coordinator claims the adviser turn before
+   calling the model. It supplies one status card per arena, recent Explore
+   scores, the research task, closed families and forward observations.
+   The adviser has no native shell or file tools. Its answer is the memo.
+   The host stores up to 16,000 characters in `research_day.plan_blob` and
+   includes it on every goal turn. It rejects empty, oversized or unsafe text.
+   Without a usable memo, the researcher uses the shipped skills unaided.
+6. Run a goal turn. Each brief includes remaining quota, blocked arenas,
+   closed families, Explore peaks and up to three recent scores per active
+   partition. Pick an unblocked baseline. Make one change with a prediction
+   and a falsifier. Run `evaluate`, compare it to the named parent and keep
+   a finding that explains the next comparison. A `research_history` query
+   with `candidate_id` returns frozen params, the source path and digest,
+   and the latest scored Explore row. Match the partition and source digest
+   before reusing a workspace file. The host freezes the script
+   and params, checks both cost scenarios, groups correlated returns and
+   applies the configured gates. The researcher can change course without
+   requesting another plan. No file or idea status gates the next turn.
+7. Spend a scarce `request_validation` look only on a stable Explore pass.
+   The result carries `passed` and `reason`. A queued request can return
+   `passed: null`. Rust keeps validation returns internal to qualification.
+   Research feedback uses Explore scores and separately observed forward
+   performance. Paper selection, admission and fills remain independent of
+   the memo and of the researcher's narrative.
 
-**The keep rule.** The test split keeps one book across its three folds. A
-fill waits for the next observed open even when that open falls in the next
-fold, and pending orders carry across the boundary. Each fold's P&L is the
-change in that one book over the fold's own dates, so folding the report does
-not restart cash or drop a carried position. Only the training-to-test split
-starts a fresh book; the runtime tells the strategy and lists that boundary
-in `book_resets`. A bar book marks an open terminal position at the last
-observed close and keeps the count in its report; there is no executable exit
-to charge at that close. A quote replay must still end flat. Net P&L must be
-positive across the three folds. The candidate must beat cash and each
-available required comparator on at least two folds, with a positive median
-paired after-cost difference and drawdown inside the configured limit. Ties
-keep the incumbent. Each report includes daily equity, turnover, costs, worst
-paired date, and a stress run with up to 10 additional bps of slippage. For
-longer samples it also shows a weekly-block resampling interval. The daily
-Deflated Sharpe estimate uses the raw trial count and reports when its
-sample or comparability requirements are unmet.
+Use `parent_comparison` to compare the child's trades, drawdown and net with
+the parent. The parent must have a scored Explore result on the active
+partition and evaluator. For `research_parent_unavailable`, evaluate that
+baseline first. For `research_parent_mismatch`, recover the original parent
+from `research_history`. The host rejects both before reserving a trial.
 
-Declare `required_warmup_sessions` and `label_horizon_sessions` in the
-parameter object when the strategy requires them. The embargo withholds the
-configured number of exchange sessions of strategy inputs before each fold.
-The same compute lock covers both research lanes and quote replay.
+**Diagnose cash intraday.** Minute replay reports calls, buy signals,
+entry rejection codes, strategy failures and superseded exits for normal
+and double spreads. A queued exit can lose its position to a protective
+fill before the next eligible open. The first such unheld exit counts as
+superseded. A sell without a holding at signal time still fails. This
+classification changes the minute evaluator hash to revision 3. The
+paper execution gate and fills are unchanged.
 
-**Confirmation.** The loop reserves the last trial for quote replay when
-possible. It freezes at most one discovery finalist and its comparator, then
-waits for the first two full months after the freeze month (or confirms
-immediately on the already-seen selection months under
-`paper_holdout: selection_window`). Only the host can open this window, once.
-Future confirmation windows (`holdout_from > development_to`) stay sealed in
-`holdout_overlaps` and `holdout_windows` across campaigns; `selection_window`
-confirmations re-check already-seen dates and never seal development bars.
-The report records an aggregate verdict and evidence digest. An interrupted
-read retires a `future_months` confirmation as inconclusive; a
-`selection_window` confirmation on a pinned `research_history` release reruns
-cleanly on restart. A confirmed daily-bar finalist registers directly into the
-`cash_swing` library (`swing-entries/`); a confirmed intraday finalist still
-requires separate action evidence on unseen quote tape, tracked without
-freezing remaining bar trials.
+**Comparing results.** For a multi-fold Explore pass, pooled net must be
+positive, the candidate must win more than half the folds and its median
+paired difference must be positive. A single fold requires a positive
+difference or the risk-adjusted improvement in `explore_gate` (positive net,
+higher Sharpe and no worse drawdown than the parent). The activity,
+drawdown, failure, cost and statistical gates still apply. A child that
+simply beats cash can lose to its parent.
 
-**Counting.** The experiment key hashes the protocol, evaluator, stage, ABI,
-exact source, canonical params, frozen manifest and bar evaluator digest. A duplicate
-submission returns the earlier record and spends nothing. Every reserved
-experiment counts as a trial against the campaign's `trial_cap` (60), failed
-and abandoned ones included, and the count never resets when a book rolls
-over. Each turn reserves its worst case (`turn.calls`, `turn.usd`) against the
-IST day's ceilings before the provider is asked and settles to the reported
-usage once. A turn that fails keeps its worst case. On the book's own day the
-research lane's daily limits also cap each turn.
+Swing keeps one book across test folds and fills at the next observed open.
+On the training-to-test reset, keep warm price history and clear simulated
+positions and orders. Use the execution snapshot for actual holdings.
+Terminal swing positions are marked at the last close. Intraday and options
+must end flat.
 
-**Registration.** A quote draft freezes the exact action source and
-parameters before its first eligible tape session. The host uses at least
-three unseen completed exchange sessions and pins the receipt high-water
-mark. The candidate and its action comparator share the same tape, sizing,
-costs and capital. A bar translation is a separate action experiment with its own source identity
-and gets up to 3 translation trials past the campaign's `trial_cap` once the
-holdout passes. For minute-bar parents, the adapter checks close-price feature
-and buy/sell decision parity on common completed minute bars and tape
-observations; daily-bar finalists skip minute parity and are judged by the quote
-replay alone. When a hill-climbed parent has no frozen quote-replay version yet,
-the translation is compared against cash.
+**Counting.** The arena, source digest and canonical parameter digest identify
+a frozen candidate. Repeating a scored candidate on the same partition and
+evaluator returns its score. The parent stays fixed. A behavioral duplicate
+returns the earlier candidate and restores the arena quota. It still used
+compute and a night variant reservation. A new partition or evaluator
+requires fresh evidence. The lifetime ledger keeps earlier trials.
 
-Passing quote coverage, paired after-cost P&L, existing acceptance thresholds
-and exact-source review permits direct paper registration. The desk lane
-still chooses which registered version runs.
-
-**Forward test.** Before the configured session open, the controller can
-start one reviewed candidate beside the strategy chosen for the paper book.
-It takes the newest eligible library entry that differs from that choice and
-has no previous forward window. Keep an existing strategy selected when you
-want a newly registered version to run in shadow first. The controller admits
-the candidate in the last 30 seconds before the configured open. It pins the
-candidate source, params, execution versions, prospect cutoff, fees, and
-cash sleeve policy before the first scan. `forward_sessions_paper` sets the
-number of exchange sessions. The default is one.
-
-The shadow gets the controller's frozen prospects and original quote receipts.
-It uses an independent virtual book funded by the configured cash sleeve and
-its own quote depth. Its worker runs at lower priority. Busy workers skip
-scans. A restart during a session, a disabled candidate, or a receipt gap
-leaves an inconclusive result. The research store retains each session's
-virtual book, action counts, recent action details, coverage, latency, and
-failures.
-
-Use `shadow_status` with a candidate's strategy ID, or pass null to see the
-current or latest window. During the window the tool shows coverage and
-failures. After the window, the decision brief and dashboard can show the
-paper and shadow results side by side. A comparable result requires at least
-95% coverage, matched scans, equal cash capital, and both books flat in the
-one-session window. The desk lane uses the report as evidence and
-selects with `strategy_select`. `forward_sessions_live` documents a separate
-live policy. Nivra trades on paper.
-
-**Cost.** The owner measured about USD 0.08 for a six-call research turn on
-the paper host, so the default day of 60 turns and 200 calls stays inside
-USD 8. Each turn still reserves its configured worst case first.
+**Registration and forward tests.** The host checks forward capacity and
+family limits after Validate passes. It records the promotion and retries
+library registration until acknowledged or permanently refused. The nightly
+scoreboard tests forward candidates on sealed sessions. The desk may see
+a probationary version when the arena has no eligible one and
+`forward.probation_when_empty` is enabled. Read `shadow_status` for forward
+sessions, trade counts, mean, net, drawdown and state. Validation returns
+stay out of those results. See [qualification](#qualification) for the
+paper selection rules.
 
 **Model outage.** A turn that ends in error before the model uses a tool, for
 example on exhausted quota or a refused key, does not count against
 `day.turns`. Its calls and cost still count. The loop waits 10 minutes, then
 doubles the wait after each further failure up to two hours, and reports
-`research_model_unavailable`. The wait survives a restart. The experiment or
-skill draft that the turn was for stays queued.
+`research_model_unavailable`. The wait survives a restart. The next eligible goal turn resumes from the ledger.
 
 **Night budget and failure recovery.** Each `research_day` charges its own
 night id, so the night budget and reservations never leak across midnight or
 into the next night. A pre-flight model refusal such as
 `agent_budget_exhausted` settles its reservation at actual cost and stays a
-refusal; it does not count as an `infrastructure_failures` failure. A plan turn
-that fails waits 10 minutes, then backs off up to two hours, and retries while
-the consecutive-failure allowance remains; a retried first plan is still the
-night's first plan. Idle goal turns trigger one re-plan when an arena still has
-quota without a live idea, or after `max_idle_turns`; otherwise the night ends
-with `goal_turns_idle` instead of burning its turn allowance. Autonomous agent
-sessions are keyed by lane directory and date: a new date opens a fresh
-session, while switching between the night plan and goal directories resumes
-that directory's own session.
+refusal. The adviser has a separate session and budget. After a failed
+or interrupted adviser turn, the durable claim prevents another call that
+night. A provider outage on a research turn follows the backoff above.
+Two consecutive completed goal turns without a new scored Explore result
+or validation claim pause work with `goal_turns_idle`. A rejected score is
+evidence. A duplicate, a note or an invalid Explore run cannot reset that count.
+A validation reservation counts once, even if a strategy error spends the
+look. Completing an outstanding reservation adds no second claim.
+If every arena has spent its quota the loop waits with `arena_quota_spent`.
 
 Inspect the loop with `nivra research-loop --config PAPER_CONFIG status`, or in
 `/api/v1/summary` under `research_loop`. Both show only the latest step and its
-reason detail, when the loop next works (`next_work_ms`) and the configured
-`close_delay_minutes`; the API also carries the durable `stall` wait and
-`promotion_blocker`: where the campaign's bar incumbents wait on their way to
-paper (`qualification` before a finalist is confirmed or after it is rejected,
-`holdout` while its confirmation window runs, `quote_replay` once confirmed
-until a quote-replay translation is kept — unless a confirmed daily swing
-finalist is already registered in `swing-entries/`, `null` otherwise). Each
+reason detail, when the loop next works (`next_work_ms`), the configured
+delay, night budget, guidance state and per-arena counters. Each
 change of state or reason is also appended to
 `SESSIONS_ROOT/research/loop.ndjson`, so you can read why the loop waited or
 failed overnight.
 
 **The research day.** `research_day` in `research.sqlite` keeps one row per
 research night, named by the IST date of `now - stop_minute`: its quotas, plan
-state and blob, re-plan count, `stop_reason`, and counters for goal turns,
+state and memo, `stop_reason`, and counters for goal turns,
 failed turns, idle goal turns, blocked arenas and Explore trials. Only turns of
 the loop count; a research request during the day counts toward no night.
 `nivra research-loop status` and the dashboard show the latest day's row.
 
-**No-progress notice.** When a research night enters a terminal wait without
-Explore work — `goal_turns_idle`, `plan_failed` before any Explore trial, or
-`infrastructure_failures` before any Explore trial, or a night whose idle goal
-turns reached the configured stop — the step queues one `research_night_idle`
-alert through `alert_webhook_file`. Its details name the night, goal turns,
-blocking reason, Explore trials and idle goal turns. The loop's durable state
-remembers the night and the alert store also dedupes by night, so polling the
-same wait never repeats the notice. Ideas and findings are not progress: a
-turn can record findings about the research record all night.
+**No-progress notice.** A wait for `goal_turns_idle` or an infrastructure
+stop before a trial queues one `research_night_idle` alert. It names the
+night, goal turns, reason, Explore trials and idle turns. The loop and alert
+store deduplicate delivery by night.
 
 **Goal stop.** `goal_status` includes per-arena `peaks`: `peak_sharpe` is the
-best clean passing Explore or Validate Sharpe before tonight opened (`null`
+best clean passing Explore Sharpe on the active partition and evaluator before tonight opened (`null`
 before one exists), `tonight_peak_sharpe` is tonight's best, and
 `new_peak_tonight` says whether tonight strictly beat the prior peak. Ready
 arenas have an active partition and a non-zero Explore quota tonight. Once
-every ready arena has recorded a clean passing Explore or Validate candidate
+every ready arena has recorded a clean passing Explore candidate
 that sets a new peak tonight, the coordinator persists
 `stop_reason: "goal_achieved"` on `research_day` and waits with
 `goal_achieved`, ending the night cleanly instead of spending leftover quota.
-If even one ready arena has not set a new peak, the loop continues normally.
+`peak_candidate` and `tonight_peak_candidate` identify the two leaders.
+Use their IDs with `research_history` even after newer trials have displaced
+them from the recent results. If any ready arena lacks a new peak, the
+other budget and idle rules still apply.
 
 **Stall notice.** An enabled loop that waits through two eligible nights
 without advancing sends one `research_loop_stall` alert through the same
@@ -461,26 +414,16 @@ Standard output carries the same report without the trade logs.
 
 #### Options acceptance
 
-The research lane's `option_backtest` tool runs the same backtest over the
-whole release at the host's spread (10 bps half-spread for `normal_spread`,
-20 bps for `double_spread`); the lane cannot narrow the window or choose the
-spread. It returns `acceptance: { passed, reasons }`. A strategy passes when the run
-covers at least 200 sessions and, on both `normal_spread` and
-`double_spread`, net P&L is above zero, it made at least 20 trades, no
-strategy call failed and `max_drawdown_bps` is at most 3000. Each failed
-rule is one reason, such as `double_spread_trades_below_20: 12`.
+The goal turn uses `evaluate` for the selected slot. Rust runs the option
+backtest over the Explore block with the configured spread and double
+spread. If normal spread already fails the activity or drawdown requirement,
+Explore can skip the stress run. Absence of a stress score is never a pass.
 
-A pass on `nifty_options_minute` (2021–2026) reruns the same source, params
-and slot out of sample on `nifty_options_minute_2017` (2017–2020) and returns
-that run as `oos_2017`. Only a strategy that passes on both releases is
-registered; a run on `nifty_options_minute_2017` alone is research only. An
-options pass is not a held-out confirmation, so the night's funnel counts it
-as a registration, not under `passed_holdout`.
-
-A strategy that passes on both releases is registered in the strategy library under
-`options-entries/<slot>-<strategy_id>.json`, with its source, its full report
-and its static review, and the tool returns `library: { status, strategy_id }`.
-It is now a candidate for its slot, in shadow. See
+For Validate the host tests the recent block and the pinned historical
+challenge on independent books. A stand-alone options backtest or its
+per-block acceptance result cannot register a version. Arena promotion
+writes `options-entries/<slot>-<strategy_id>.json` and keeps the frozen
+source and primary report. See
 [who enters option positions](AGENT.md#who-enters-option-positions).
 
 An entry whose file, source or report can no longer be read or verified is
@@ -1014,7 +957,7 @@ Set the inclusive `training_from_ms` and `training_to_ms` to the training
 range. Set `selection_from_ms` and `selection_to_ms` to the later test range.
 Each split needs data. For daily bars, the timestamp is midnight IST on the
 bar's date. For minute bars, it is the archived minute start. Exits come
-from the strategy's signals. Pass `params` as a JSON-object string.
+from the strategy's signals. Pass `params` directly as a JSON object.
 
 The strategy is a [Luau](https://luau.org) script under the
 `archive_bars_luau_v1` contract. It runs in a `bar-worker` process that has no
@@ -1232,8 +1175,8 @@ A refusal lists every rule the report misses, in the order above, together with
 active dates, the whole window's call dates and failure rate, open positions,
 and the in-sample result. The result returns
 `{"verdict":"rejected","reasons":[...],"thresholds":{...},"figures":{...}}` or
-`{"verdict":"accepted","strategy_id":...,"registration":"registered"}`, with
-the thresholds used. An accepted strategy is registered with no operator step.
+`{"verdict":"accepted","registration":"promotion_required","thresholds":{...}}`.
+The replay records the grade. Only the arena promotion process can register a version.
 
 #### One held-out date grades one strategy
 
@@ -1493,8 +1436,8 @@ null.
 - A `current_session_features`, `archive_window` or `recent_archive` dataset
   starts a [strategy replay](#strategy-replay) as a background job and answers
   with a `task_id`. A replay of at least two sessions is split into an
-  in-sample part and a [held-out part](#the-held-out-part), and only the
-  held-out part can register the strategy. Check it with `backtest_status` (`queued`, `running`,
+  in-sample part and a [held-out part](#the-held-out-part), and the
+  held-out part determines the diagnostic grade. Check it with `backtest_status` (`queued`, `running`,
   `finished`, or `abandoned` when the controller stopped before it finished)
   and read the report with `backtest_result`. One worker thread per process
   runs the replays in order: a request queues behind the running job, waits for
@@ -1517,8 +1460,7 @@ When upgrading the planner config, remove the retired keys from
 `research_tools.candidate_compute`. Remove `abi`, `replay`, `max_result_bytes`,
 `limits`, `helper_path`, `unit_open_files`, `execution`, and `observation`.
 Keep `candidate_compute.strategy.abi` for strategy replays. Existing paper
-strategy entries carry the previous build's adapter hash. Run a new replay
-with this build and use the accepted entry for paper execution.
+strategy entries carry the previous build's adapter hash. Re-evaluate with this build and verify the published qualification before selection.
 
 ### Offline commands
 
@@ -1616,18 +1558,10 @@ running:
 
 ## Arena protocol for developers
 
-The engine still uses campaigns. The new Rust libraries define the next
-protocol for cash swing, cash intraday and the three options slots. They do
-not change the research loop or register strategies by themselves.
-
-For an existing database, stop campaign writers before the eventual cutover
-and call `nivra_store::research_v3::migrate_file` on the SQLite file. It takes
-a private SQLite snapshot at `<file>.pre-v3-migrate` before adding the tables.
-It refuses to overwrite an existing backup. For an already backed-up
-connection from `research_memory::Store::into_connection`, use
-`ArenaStore::new`. Both entry points preserve the legacy SQLite schema version
-and tables. Import runs once. Later campaign activity would be missing from
-the imported counts, so use a disposable copy for development.
+The coordinator in `nivra-engine` drives the arena protocol. Its storage
+boundary is `nivra_store::research_v3::ArenaStore`. Upgrade an old campaign
+database with the [migration command](#the-autonomous-research-loop) while
+the writers are stopped. The import runs once.
 
 Every legacy experiment counts toward cash swing. Minute backtests count
 toward cash intraday. Each options slot inherits the entire options count
@@ -1653,8 +1587,7 @@ cannot return to testing. Freeze a new candidate for changed code or parameters.
 
 ### Research evaluators
 
-The arena libraries expose common evidence while the campaign coordinator
-continues to use its existing tools. Pin the request, data and evaluator
+The arena evaluators return a common evidence record. Pin the request, data and evaluator
 digest for each run. A cancellation returns `decision_preempted` and produces
 no partial score.
 

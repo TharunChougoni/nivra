@@ -1,28 +1,45 @@
 ---
 name: autoresearch
-description: "Plan broad research directions and iteratively search/validate paper strategies across five arenas during autoresearch_plan and autoresearch_goal turns."
+description: "Run an evidence-driven search on Nivra's five paper research arenas. Use for each autonomous goal turn."
 ---
 
-# Autonomous research
+# Run an experiment
 
-Use the logical night from the brief. Each arena has its own quota, partition, and validation look budget. Check `research_history` and `shadow_status` before repeating a family.
+Read the current brief first. Read `reference/strategies/RESEARCH_TOOLS.md` for complete tool arguments. Use the logical night and the host's active partition. The memo is optional and can be wrong. The ledger owns scores, quotas and promotion. Only Rust and the desk can change the paper book.
 
-## Planning (`autoresearch_plan`)
+## Choose a baseline
 
-- Propose **2 to 4 broad, high-conviction research directions per active arena** (10–16 total per plan, not 30–40 tiny one-shot specs), each with a generous `max_variants` budget (typically 20–40) summing within each arena's quota.
-- Write each direction file under `ideas/<night_id>/` specifying the economic thesis, starting reference baseline (`reference/strategies/` or prior candidate), open search levers for the researcher, and a direction-level falsifier requiring multiple distinct iterations.
-- Keep closed families out of the plan, respect proxy/ABI constraints, and return only the structured JSON ideas object requested in the brief.
+1. Read `goal_status({})`. Prefer an unblocked arena with quota left and no new peak. Use `peak_candidate` and `tonight_peak_candidate` to recover leaders on this evaluator. Check `recent_explore`, `closed_families` and `research_history` for prior failures. A partition change invalidates comparisons with the old partition.
+2. Read the shipped `strategy-abi` and `backtest-methodology` skills. Inspect a matching baseline and its params under `reference/strategies/`. Use daily bars for `cash_swing`, the cash action ABI for `cash_intraday` and the matching slot for `options:open`, `options:midday` or `options:afternoon`.
+3. Keep each tested version in a separate `strategies/<name>/` folder with `draft.luau`, `draft.json` and a short `STRATEGY.md`. Record the candidate ID, partition, prediction, change, result and decision. Copy a parent before editing it. Pass candidate_id to `research_history` to recover the frozen params and source digest. Compare the digest with the file before editing because a draft can change.
+4. Before a paid trial, check the ABI, missing values, causal timing, warm-up, reset, units, costs, feasible size and exits. Run `nivra strategy-check --source strategies/<name>/draft.luau --params strategies/<name>/draft.json --kind action` for action code or use `--kind bar` for swing. A syntax pass alone says nothing about activity or net returns.
 
-## Exploring & Validating (`autoresearch_goal`)
+## Measure a causal change
 
-- Read `goal_status` and treat each open idea as a **search direction**, not a single rigid formula. Do **not** mark a direction `exhausted` after 1–2 failed runs.
-- Use `archive_bars_luau_v1` for `cash_swing` and `strategy_actions_luau_v1` for `cash_intraday` and `options:open`, `options:midday`, `options:afternoon`. Verify syntax and contracts with `nivra strategy-check` before calling `evaluate`.
-- Use only information available at decision time. Account for MIS costs and 15:15 square-off in `cash_intraday`, CNC costs and `execution.reset` ring preservation in `cash_swing`, and normal + double spreads + 3000 bps drawdown cap in `options:*`.
-- Call `evaluate` with `arena`, `source_path`, `params`, `idea_id`, and `parent_candidate`. Diagnose the full output (drawdowns, fold/year stability, spread drag, DSR, family) and iterate causally until the direction either produces a clean pass or has been genuinely explored across multiple distinct designs.
-- Adapt around proxy field/spread differences (e.g. `minute_replay` lacking `last_paise` or `session_vwap`) instead of marking ideas `blocked`.
-- When `evaluate` returns `verdict: "pass"` and `can_request_validation: true` with clean multi-year/fold consistency, call `request_validation(candidate_id)` — passing Validate is the only path to forward testing and library promotion. Never infer hidden returns or tune against Validate outcomes.
-- Record concrete lessons with `finding_record` and keep `idea_update` current.
+Pass `evaluate` the arena, source_path, the **object** from draft.json as params (use only the inner params object for a versioned file), and parent_candidate (null for the baseline). Never pass a JSON string or a params file path as params. A child identifies its actual parent in the same arena. Change one mechanism or one meaningful variable at a time. Keep everything else fixed.
 
-## Learned procedures
+Use `parent_comparison` to compare the child's trades, drawdown and net with
+the parent. The parent must have a scored Explore result on the active
+partition and evaluator. For `research_parent_unavailable`, evaluate that
+baseline first. For `research_parent_mismatch`, recover the original parent
+from `research_history`. The host rejects both before reserving a trial.
 
-When a procedure worked on two distinct experiments, draft it at `skills-proposed/<name>/SKILL.md` with `name`, `description` and `findings: <ids>` frontmatter. A review-lane turn approves or rejects it and the host installs approved revisions under `skills/`. Shipped skill names are reserved. Never write a performance claim as a procedure.
+Example hypothesis: wider spreads erase the entry edge. Predict that a stricter spread filter will improve stressed net returns without concentrating profits in a few days. Compare the parent and child on the same partition. Examine the normal and doubled spread scenarios, trade count, active sessions, drawdown, yearly net, fold consistency and gate reason. If the change removes almost all activity or only improves the best day, discard it. If the effect is stable, check a nearby value or remove the filter to test whether it matters. Avoid large grids and repeated tiny tweaks. Every distinct trial raises the evidence burden.
+
+| Observation | Next check |
+| --- | --- |
+| Invalid run or worker failure | Read the failure code. Fix the contract or data prerequisite. A host failure says nothing about the signal. Move to another ready arena if blocked. |
+| No trades | Trace one decision through feature availability, warm-up, time window, spread, signal, whole-lot size and execution refusal. Change only the first failed assumption. |
+| Low activity | Count reachable triggers and usable sessions. Check whether one symbol, session or expiry explains the sample. |
+| Loss under stress | Compare gross movement with both legs of spread and fees. Test a lower-turnover mechanism. |
+| Drawdown failure | Inspect the worst day and regime concentration. Test an exit or exposure hypothesis and compare missed gains as well as losses. |
+| Weak paired folds or deflated Sharpe | Compare with the baseline across folds. Drop complexity without a stable benefit. |
+| Closed family or identical behavior | Stop that line. A cosmetic edit or an unused parameter cannot produce new evidence. |
+
+## Decide and continue
+
+Use `finding_record` with candidate_id, kind, observation, scope, limitation and next_test. Distinguish a negative result from missing data. Preserve both sides of a comparison. A finding, a repeated score and a failed Explore run do not reset the idle counter. After two consecutive idle goal turns the host pauses that night.
+
+Only a robust Explore pass with `can_request_validation` warrants `request_validation({"candidate_id": ...})`. When blocked, read `validation_blocked` before retrying. Check for concentration, adequate activity and both spread scenarios first. The host freezes source, parameters and holdout. A queued request belongs to the host. Never use validation as a parameter search or infer its returns. A pass still needs forward evidence and selection.
+
+Continue with a justified child, an independent mechanism or another ready arena. Stop when the host intervenes, the budget is spent, or you can name the reason no useful experiment remains. Never claim a trade or profit from research. A procedure reproduced on two distinct experiments may be proposed in `skills-proposed/<name>/SKILL.md` with name, description and findings frontmatter for review.

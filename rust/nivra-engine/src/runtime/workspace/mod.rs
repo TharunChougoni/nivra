@@ -294,7 +294,15 @@ fn ensure_tree(root: &WorkspaceRoot) -> Result<()> {
 fn seed_references(root: &Path) -> Result<()> {
     let directory = root.join("reference/strategies");
     ensure_private_dir(root, &directory.join("costs"))?;
-    for &(name, bytes) in crate::runtime::strategy_library::reference::FILES {
+    let guide = (
+        "RESEARCH_TOOLS.md",
+        include_bytes!("../../../../../docs/RESEARCH_TOOLS.md").as_slice(),
+    );
+    for (name, bytes) in crate::runtime::strategy_library::reference::FILES
+        .iter()
+        .copied()
+        .chain([guide])
+    {
         let path = directory.join(name);
         match fs::symlink_metadata(&path) {
             Ok(meta) if !meta.is_file() || meta.uid() != current_uid() => {

@@ -83,7 +83,12 @@ fn e2e_cash_strategy_worker_fills_marks_stops_and_stale_quote_refusal() {
     };
     let frozen = Frozen {
         at_ms: now,
-        prospects: Vec::new(),
+        prospects: vec![crate::runtime::strategy::Prospect {
+            key: inst.key.clone(),
+            rank: 1,
+            score: 1.0,
+            features: BTreeMap::from([(nivra_core::strategy::Feature::Price, 103.5)]),
+        }],
         quotes: BTreeMap::from([(inst.key.clone(), quote)]),
         universe: BTreeMap::from([(inst.key.clone(), inst.clone())]),
         options: None,
@@ -143,7 +148,83 @@ fn e2e_cash_strategy_worker_fills_marks_stops_and_stale_quote_refusal() {
         .query_row("SELECT COUNT(*) FROM ticks", [], |row| row.get(0))
         .unwrap();
     assert!(count >= 1);
-    let _ = json!({"status": run.status().json(&reopened, &p)});
+    let status = run.status().json(&reopened, &p);
+    assert_eq!(status["calls"], 1);
+    assert_eq!(status["no_action_calls"], 1);
+    assert_eq!(status["last_prospects"], 1);
+    assert_eq!(status["last_feature_counts"], json!({"price":1}));
+    assert_eq!(status["observation_skips"], 0);
+    assert!(status["last_observation_skip"].is_null());
+
+    // A ready observation with no fresh quotes is visible in runtime status
+    // without calling the strategy or moving last_call_at_ms.
+    let skip_at = now + 1_000;
+    let empty = Frozen {
+        at_ms: skip_at,
+        prospects: Vec::new(),
+        quotes: BTreeMap::new(),
+        universe: BTreeMap::new(),
+        options: None,
+    };
+    run.start_observation(empty, &p, &|| skip_at);
+    let status = run.status().json(&reopened, &p);
+    assert_eq!(status["calls"], 1);
+    assert_eq!(status["last_call_at_ms"], now);
+    assert_eq!(status["observation_skips"], 1);
+    assert_eq!(
+        status["last_observation_skip"],
+        json!({"reason": "no_covered_fresh_quotes", "at_ms": skip_at})
+    );
+
+    // Options report their own empty-chain reason and count.
+    let mut opt_run = StrategyRun::new(
+        Library::at(c.directory.join("strategy-library")),
+        WorkerConfig::default(),
+        ChoicePolicy {
+            sleeve: SleeveId::Options,
+            fallback: vec!["nifty_option_orb_vwap".into()],
+            ..Default::default()
+        },
+        None,
+    );
+    let view = crate::runtime::options::strategy_view::OptionView {
+        chain: crate::runtime::options::chain::Chain {
+            underlying_key: c.nifty_options.underlying_key.clone(),
+            spot: "0".into(),
+            spot_age_ms: 0,
+            expiry: nivra_core::time::ExchangeDate::parse("2026-11-26").unwrap(),
+            days_to_expiry: 1,
+            expiry_day: false,
+            atm_strike: "0".into(),
+            rows: Vec::new(),
+            spot_value: 0.0,
+            spot_amount: nivra_core::finance::Amount::ZERO,
+            atm_strike_amount: nivra_core::finance::Amount::ZERO,
+        },
+        open_minute: 555,
+        spot_bars: Vec::new(),
+        entries_today: 0,
+        last_exit_at_ms: None,
+    };
+    let opt_skip_at = skip_at + 1_000;
+    opt_run.start_observation(
+        Frozen {
+            at_ms: opt_skip_at,
+            prospects: Vec::new(),
+            quotes: BTreeMap::new(),
+            universe: BTreeMap::new(),
+            options: Some(Box::new(view)),
+        },
+        &p,
+        &|| opt_skip_at,
+    );
+    let opt_status = opt_run.status().json(&reopened, &p);
+    assert_eq!(opt_status["calls"], 0);
+    assert_eq!(opt_status["observation_skips"], 1);
+    assert_eq!(
+        opt_status["last_observation_skip"],
+        json!({"reason": "no_fresh_option_quotes", "at_ms": opt_skip_at})
+    );
 }
 
 #[test]

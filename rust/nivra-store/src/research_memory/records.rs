@@ -37,6 +37,7 @@ pub struct NewFinding<'a> {
 /// A bounded, newest-first finding read.
 #[derive(Default)]
 pub struct FindingQuery<'a> {
+    pub kind: Option<&'a str>,
     pub arena: Option<&'a str>,
     pub family: Option<i64>,
     pub candidate_id: Option<i64>,

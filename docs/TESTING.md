@@ -41,7 +41,7 @@ asset hashes.
 ## Coverage map
 
 Pure unit tests live in `nivra-core` and `nivra-luau`. Multi-step protocol and
-state-machine invariants are model-checked with TLA+ under `.agents/skills/`.
+state-machine invariants are checked with [TLA+ models](../verification/research/README.md). Run `scripts/qa-run.sh --tla` for staging, the versioned research checks and any additional locally installed models.
 Higher layers (`nivra-engine`, `nivra-web`, `nivra-cli`, `nivra-store`,
 `nivra-research`) are covered by vertical E2E scenario tests over real SQLite
 books, real TCP sockets, and real `nivra strategy-worker` subprocesses.

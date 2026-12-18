@@ -75,7 +75,6 @@
 			"drawdown_multiple": 2.0,
 			"probation_when_empty": true
 		},
-		"replans_per_day": 2,
 		"day": {
 			"variants": 30,
 			"turns": 60,

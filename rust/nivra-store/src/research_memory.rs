@@ -222,7 +222,7 @@ impl Store {
         let mut statement = self.db.prepare(&format!(
             "{FINDING} WHERE (?1 IS NULL OR arena=?1) AND (?2 IS NULL OR family=?2)
              AND (?3 IS NULL OR candidate_id=?3) AND (?4 IS NULL OR id<?4)
-             ORDER BY id DESC LIMIT ?5"
+             AND (?5 IS NULL OR kind=?5) ORDER BY id DESC LIMIT ?6"
         ))?;
         Ok(statement
             .query_map(
@@ -231,6 +231,7 @@ impl Store {
                     query.family,
                     query.candidate_id,
                     query.before_id,
+                    query.kind,
                     query.limit as i64
                 ],
                 finding_row,

@@ -55,3 +55,6 @@ token*.txt
 
 # Local implementation plans
 /docs/plans/
+
+# Versioned research verification models
+!/verification/research/*.tla

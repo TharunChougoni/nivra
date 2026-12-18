@@ -132,16 +132,20 @@ impl Controller {
         }
         self.refresh_spot()?;
         let now = millis();
-        let Ok(view) = self.option_view(now) else {
-            return Ok(());
+        let view = match self.option_view(now) {
+            Ok(view) => view,
+            Err(error) => {
+                if let Some(run) = self.runs.get_mut(&SleeveId::Options) {
+                    run.skip_observation(failure_code(error.as_ref()), now);
+                }
+                return Ok(());
+            }
         };
         let frozen = Frozen::options(&self.scan, now, &self.p, view, |key| {
             self.tradable_by_key.get(key).map(|&i| &self.tradable[i])
         });
-        if !frozen.quotes.is_empty()
-            && let Some(run) = self.runs.get_mut(&SleeveId::Options)
-        {
-            run.start(frozen, &self.p, &millis);
+        if let Some(run) = self.runs.get_mut(&SleeveId::Options) {
+            run.start_observation(frozen, &self.p, &millis);
         }
         Ok(())
     }
