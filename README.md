@@ -5,7 +5,6 @@
 **Autonomous algorithmic research and trading platform for Indian markets.**
 
 [![CI](https://github.com/TharunChougoni/nivra/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TharunChougoni/nivra/actions/workflows/ci.yml)
-[![Docs](https://github.com/TharunChougoni/nivra/actions/workflows/pages.yml/badge.svg?branch=main)](https://tharunchougoni.github.io/nivra/)
 [![Release](https://img.shields.io/github/v/release/TharunChougoni/nivra?color=49658c)](https://github.com/TharunChougoni/nivra/releases)
 [![Rust 1.95](https://img.shields.io/badge/rust-1.95-77c08a)](rust-toolchain.toml)
 
