@@ -48,10 +48,20 @@ token*.txt
 
 # Local agent skills and configuration
 /.agents/
+/.claude/
+/.cursor/
+/CLAUDE.md
+/GEMINI.md
 *.tla
+
+# Local AWS configuration and credentials
+/.aws/
 
 # Local framework architecture study
 /framework-plan/
+
+# Generated static HTML documentation (built by scripts/build-docs.mjs and GitHub Pages)
+/docs/html/
 
 # Local implementation plans
 /docs/plans/
