@@ -148,6 +148,16 @@ function renderInline(text, sourceRelPath) {
   // Code spans first so markdown syntax inside backticks is untouched.
   let out = text.replace(/`([^`]+)`/g, (_, code) => stash(`<code>${escapeHtml(code)}</code>`));
 
+  // Linked images (e.g. shields.io badges: [![alt](img)](href))
+  out = out.replace(/\[!\[([^\]]*)\]\(([^)\s]+)\)\]\(([^)\s]+)\)/g, (_, alt, src, href) => {
+    const img = resolveLink(src, sourceRelPath);
+    const link = resolveLink(href, sourceRelPath);
+    const attrs = link.external ? ' target="_blank" rel="noopener noreferrer"' : "";
+    return stash(
+      `<a class="badge-link" href="${escapeHtml(link.href)}"${attrs}><img class="badge" src="${escapeHtml(img.href)}" alt="${escapeHtml(alt)}" loading="lazy"></a>`
+    );
+  });
+
   // Images
   out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, src) => {
     const resolved = resolveLink(src, sourceRelPath);
@@ -223,8 +233,8 @@ function renderMarkdown(md, sourceRelPath) {
   while (i < lines.length) {
     const line = lines[i];
 
-    // Blank line
-    if (!line.trim()) {
+    // Blank line or layout-only HTML wrapper tags (e.g. GitHub README centering)
+    if (!line.trim() || /^\s*<\/?div\b[^>]*>\s*$/i.test(line)) {
       i++;
       continue;
     }
@@ -764,6 +774,16 @@ img {
   background: var(--c-surface);
   padding: 12px;
 }
+img.badge {
+  display: inline-block;
+  border: 0;
+  border-radius: var(--radius-chip);
+  margin: 0 6px 4px 0;
+  padding: 0;
+  background: transparent;
+  vertical-align: middle;
+}
+a.badge-link:hover { text-decoration: none; opacity: 0.9; }
 
 blockquote {
   margin: 14px 0;

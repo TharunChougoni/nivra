@@ -1,40 +1,221 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 280" role="img" aria-labelledby="title description">
-  <title id="title">Nivra architecture</title>
-  <desc id="description">Verified market data feeds a Rust-built brief and lane tools. A pi desk lane chooses the cash strategy that Rust runs; Rust validates each action, the paper engine enforces identity, cash, fees and the two-second freshness gate, commits fills to the SQLite journal and serves a read-only dashboard. A separate pi research lane runs a sandboxed worker that produces evidence and replay.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 582" width="1120" height="582" role="img" aria-labelledby="title desc">
+  <title id="title">Nivra System Architecture</title>
+  <desc id="desc">Nivra architecture showing real-time Upstox v3 LTPC and Full WebSocket market feeds, the Rust controller, hardened Luau strategy workers, deterministic execution gate across three capital sleeves, TimescaleDB market archive, SQLite ledgers, embedded React v2 dashboard, three pi model lanes, and the five-arena autonomous research and qualification pipeline.</desc>
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10Z" fill="#aeb8c4"/></marker>
+    <radialGradient id="vignette" cx="50%" cy="-10%" r="85%">
+      <stop offset="0%" stop-color="#252320"/>
+      <stop offset="65%" stop-color="#171614"/>
+      <stop offset="100%" stop-color="#141311"/>
+    </radialGradient>
+    <marker id="arr-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#8b8780"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#88a8d8"/>
+    </marker>
+    <marker id="arr-gain" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#77c08a"/>
+    </marker>
+    <marker id="arr-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#d4aa5e"/>
+    </marker>
     <style>
-      .box { fill: #161b22; stroke: #7d8590; stroke-width: 1.5; }
-      .label { fill: #e6edf3; font: 15px Arial, sans-serif; text-anchor: middle; }
-      .flow { fill: none; stroke: #aeb8c4; stroke-width: 1.5; marker-end: url(#arrow); }
+      .sans { font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+      .mono { font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace; }
+      .band-label { font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; fill: #9c9890; }
+      .card-eyebrow { font-size: 10px; font-weight: 600; letter-spacing: 0.06em; }
+      .card-title { font-size: 14px; font-weight: 600; fill: #e6e3dd; }
+      .card-body { font-size: 11.5px; fill: #b4b0a8; }
+      .card-mono { font-size: 10px; fill: #b4b0a8; }
+      .card-dim { font-size: 10.5px; fill: #8c8880; }
+      .pill-text { font-size: 10px; font-weight: 500; }
+      .edge-label { font-size: 10px; fill: #9c9890; }
     </style>
   </defs>
-  <rect width="1100" height="280" rx="8" fill="#0d1117"/>
-  <g class="box">
-    <rect x="20" y="24" width="145" height="100" rx="5"/>
-    <rect x="195" y="24" width="145" height="100" rx="5"/>
-    <rect x="370" y="24" width="145" height="100" rx="5"/>
-    <rect x="545" y="24" width="180" height="100" rx="5"/>
-    <path d="M755 40 A72.5 16 0 0 0 900 40 V108 A72.5 16 0 0 1 755 108 Z"/>
-    <ellipse cx="827.5" cy="40" rx="72.5" ry="16"/>
-    <rect x="930" y="24" width="145" height="100" rx="5"/>
-    <rect x="20" y="190" width="145" height="64" rx="5"/>
-    <rect x="195" y="190" width="145" height="64" rx="5"/>
-    <rect x="370" y="190" width="145" height="64" rx="5"/>
+
+  <!-- Outer canvas -->
+  <rect x="0.5" y="0.5" width="1119" height="581" rx="12" fill="url(#vignette)" stroke="#34322e"/>
+
+  <!-- Top header bar -->
+  <line x1="1" y1="48" x2="1119" y2="48" stroke="#2a2825"/>
+  <text x="24" y="30" class="sans" font-size="18" font-weight="600" letter-spacing="-0.03em" fill="#eceae5">nivra</text>
+  <rect x="68" y="25" width="4.5" height="4.5" rx="0.8" fill="#77c08a"/>
+  <text x="86" y="29" class="sans" font-size="12" fill="#9c9890">System Architecture · Rust Core · Luau Workers · Five-Arena Research</text>
+
+  <!-- Legend -->
+  <g transform="translate(730, 20)" class="sans" font-size="11" fill="#a8a49c">
+    <circle cx="0" cy="4" r="3.5" fill="#88a8d8"/>
+    <text x="9" y="8">Hot Path</text>
+    <circle cx="80" cy="4" r="3.5" fill="#77c08a"/>
+    <text x="89" y="8">Execution</text>
+    <circle cx="164" cy="4" r="3.5" fill="#73b5bd"/>
+    <text x="173" y="8">Storage &amp; UI</text>
+    <circle cx="262" cy="4" r="3.5" fill="#d4aa5e"/>
+    <text x="271" y="8">Research &amp; Lanes</text>
   </g>
-  <g class="label">
-    <text x="92.5" y="68"><tspan x="92.5">Verified market</tspan><tspan x="92.5" dy="23">data</tspan></text>
-    <text x="267.5" y="68"><tspan x="267.5">Rust brief</tspan><tspan x="267.5" dy="23">and lane tools</tspan></text>
-    <text x="442.5" y="68"><tspan x="442.5">pi desk lane</tspan><tspan x="442.5" dy="23">strategy choice</tspan></text>
-    <text x="635" y="52"><tspan x="635">Paper engine</tspan><tspan x="635" dy="22">identity, cash, fees</tspan><tspan x="635" dy="22">2s freshness</tspan></text>
-    <text x="827.5" y="85">SQLite journal</text>
-    <text x="1002.5" y="68"><tspan x="1002.5">Read-only</tspan><tspan x="1002.5" dy="23">dashboard</tspan></text>
-    <text x="92.5" y="228">pi research lane</text>
-    <text x="267.5" y="216"><tspan x="267.5">Sandboxed</tspan><tspan x="267.5" dy="23">worker</tspan></text>
-    <text x="442.5" y="216"><tspan x="442.5">Evidence and</tspan><tspan x="442.5" dy="23">replay</tspan></text>
+
+  <!-- ==================== LAYER 1: REAL-TIME HOT PATH ==================== -->
+  <rect x="18" y="62" width="1084" height="172" rx="10" fill="#1b1a17" stroke="#2d2b27"/>
+  <text x="32" y="81" class="sans band-label">REAL-TIME EXECUTION HOT PATH · MICROSECOND DISPATCH</text>
+
+  <!-- 1A. Market Feeds -->
+  <g transform="translate(32, 92)">
+    <rect width="218" height="128" rx="8" fill="#1f1e1b" stroke="#42597a"/>
+    <text x="14" y="21" class="sans card-eyebrow" fill="#88a8d8">MARKET FEEDS</text>
+    <text x="14" y="40" class="sans card-title">Upstox v3 Dual Sockets</text>
+    <text x="14" y="61" class="sans card-body">• Socket A (LTPC): 2,809 NSE cash</text>
+    <text x="14" y="79" class="sans card-body">• Socket B (Full): depth &amp; options</text>
+    <text x="14" y="97" class="sans card-body">• Bounded REST fallback (2s max)</text>
+    <rect x="14" y="105" width="128" height="16" rx="4" fill="#222d3d"/>
+    <text x="22" y="116" class="mono pill-text" fill="#9bb8e3">TCP_NODELAY · 2s</text>
   </g>
-  <g class="flow">
-    <path d="M165 74H193"/><path d="M340 74H368"/><path d="M515 74H543"/><path d="M725 74H753"/><path d="M900 74H928"/>
-    <path d="M165 222H193"/><path d="M340 222H368"/>
+
+  <!-- 1B. Rust Controller -->
+  <g transform="translate(284, 92)">
+    <rect width="224" height="128" rx="8" fill="#1f1e1b" stroke="#42597a"/>
+    <text x="14" y="21" class="sans card-eyebrow" fill="#88a8d8">CONTROLLER · NIVRA-ENGINE</text>
+    <text x="14" y="40" class="sans card-title">Paper Runtime &amp; Ranker</text>
+    <text x="14" y="61" class="sans card-body">• Held protection before new entries</text>
+    <text x="14" y="79" class="sans card-body">• Causal liquid shortlist promotion</text>
+    <text x="14" y="97" class="sans card-body">• Sequence-ordered quote clock</text>
+    <rect x="14" y="105" width="150" height="16" rx="4" fill="#222d3d"/>
+    <text x="22" y="116" class="mono pill-text" fill="#9bb8e3">fast_trade · p50 1ms</text>
   </g>
+
+  <!-- 1C. Hardened Luau Workers -->
+  <g transform="translate(542, 92)">
+    <rect width="224" height="128" rx="8" fill="#1f1e1b" stroke="#3f6e4d"/>
+    <text x="14" y="21" class="sans card-eyebrow" fill="#77c08a">STRATEGY WORKERS · NIVRA-LUAU</text>
+    <text x="14" y="40" class="sans card-title">Sandboxed Luau VMs</text>
+    <text x="14" y="61" class="sans card-body">• Landlock + seccomp, zero network</text>
+    <text x="14" y="79" class="sans card-body">• Action &amp; daily-bar strategy ABIs</text>
+    <text x="14" y="97" class="sans card-body">• 18 baselines + qualified versions</text>
+    <rect x="14" y="105" width="142" height="16" rx="4" fill="#1d2f22"/>
+    <text x="22" y="116" class="mono pill-text" fill="#8cd19d">16 MiB · 250ms cap</text>
+  </g>
+
+  <!-- 1D. Execution Gate & 3 Sleeves -->
+  <g transform="translate(800, 92)">
+    <rect width="288" height="128" rx="8" fill="#1f1e1b" stroke="#3f6e4d"/>
+    <text x="14" y="21" class="sans card-eyebrow" fill="#77c08a">EXECUTION GATE · NIVRA-CORE</text>
+    <text x="14" y="40" class="sans card-title">Deterministic Book &amp; 3 Sleeves</text>
+    <text x="14" y="59" class="sans card-body">Decimal fees · writer fencing · risk latches</text>
+    <!-- 3 Sleeve Chips -->
+    <g transform="translate(14, 71)">
+      <rect width="80" height="44" rx="5" fill="#1d2d22" stroke="#355b40"/>
+      <text x="40" y="19" text-anchor="middle" class="mono pill-text" fill="#9cd9aa">cash_swing</text>
+      <text x="40" y="34" text-anchor="middle" class="sans card-dim">CNC · Open</text>
+    </g>
+    <g transform="translate(101, 71)">
+      <rect width="92" height="44" rx="5" fill="#1d2d22" stroke="#355b40"/>
+      <text x="46" y="19" text-anchor="middle" class="mono pill-text" fill="#9cd9aa">cash_intraday</text>
+      <text x="46" y="34" text-anchor="middle" class="sans card-dim">MIS · Live</text>
+    </g>
+    <g transform="translate(200, 71)">
+      <rect width="74" height="44" rx="5" fill="#1d2d22" stroke="#355b40"/>
+      <text x="37" y="19" text-anchor="middle" class="mono pill-text" fill="#9cd9aa">options</text>
+      <text x="37" y="34" text-anchor="middle" class="sans card-dim">3 Nifty slots</text>
+    </g>
+  </g>
+
+  <!-- Layer 1 Horizontal Arrows -->
+  <path d="M250 156 H281" stroke="#88a8d8" stroke-width="1.6" fill="none" marker-end="url(#arr-blue)"/>
+  <path d="M508 156 H539" stroke="#88a8d8" stroke-width="1.6" fill="none" marker-end="url(#arr-blue)"/>
+  <path d="M766 156 H797" stroke="#77c08a" stroke-width="1.6" fill="none" marker-end="url(#arr-gain)"/>
+
+  <!-- ==================== LAYER 2: STORAGE & DASHBOARD ==================== -->
+  <g transform="translate(18, 260)">
+    <!-- TimescaleDB Archive -->
+    <g transform="translate(0, 0)">
+      <rect width="346" height="106" rx="10" fill="#1c1b18" stroke="#365c62"/>
+      <text x="16" y="22" class="sans card-eyebrow" fill="#73b5bd">MARKET ARCHIVE · TIMESCALEDB</text>
+      <text x="16" y="42" class="sans card-title">PostgreSQL + Hypertables (Schema 7)</text>
+      <text x="16" y="62" class="mono card-mono">quote_obs · feed_obs · daily_bars · minute_bars</text>
+      <text x="16" y="79" class="mono card-mono">option_evidence · corporate_actions · research</text>
+      <text x="16" y="96" class="sans card-dim">32x batched spool drain · 1-day compression · scale checks</text>
+    </g>
+
+    <!-- SQLite Ledgers & Strategy Library -->
+    <g transform="translate(369, 0)">
+      <rect width="346" height="106" rx="10" fill="#1c1b18" stroke="#365c62"/>
+      <text x="16" y="22" class="sans card-eyebrow" fill="#73b5bd">DURABLE STATE · NIVRA-STORE</text>
+      <text x="16" y="42" class="sans card-title">SQLite Books &amp; Strategy Library</text>
+      <text x="16" y="62" class="sans card-body">• <tspan class="mono">paper.sqlite</tspan> (STRICT ledger, FULL sync)</text>
+      <text x="16" y="79" class="sans card-body">• <tspan class="mono">research.sqlite</tspan> (5-arena state &amp; desk mailbox)</text>
+      <text x="16" y="96" class="sans card-dim">• <tspan class="mono">strategy-library/</tspan> (hash-pinned versions &amp; rungs)</text>
+    </g>
+
+    <!-- Embedded Dashboard -->
+    <g transform="translate(738, 0)">
+      <rect width="346" height="106" rx="10" fill="#1c1b18" stroke="#365c62"/>
+      <text x="16" y="22" class="sans card-eyebrow" fill="#73b5bd">WEB INTERFACE · NIVRA-WEB</text>
+      <text x="16" y="42" class="sans card-title">Embedded React v2 Dashboard</text>
+      <text x="16" y="62" class="sans card-body">• Auth HTTP + SSE stream · gzip + ETag caching</text>
+      <text x="16" y="79" class="sans card-body">• Overview, Sleeves, Charts, Instruments, Research</text>
+      <text x="16" y="96" class="sans card-dim">• Off-thread snapshots &amp; equity.sqlite checkpoints</text>
+    </g>
+  </g>
+
+  <!-- Vertical Connectors: Layer 1 <-> Layer 2 -->
+  <path d="M141 220 V257" stroke="#8b8780" stroke-width="1.4" fill="none" marker-end="url(#arr-muted)"/>
+  <text x="150" y="249" class="sans edge-label">spool batches</text>
+
+  <path d="M895 220 V241 H610 V257" stroke="#77c08a" stroke-width="1.4" fill="none" marker-end="url(#arr-gain)"/>
+  <text x="706" y="252" class="sans edge-label">atomic fills &amp; latches</text>
+
+  <path d="M733 313 H753" stroke="#8b8780" stroke-width="1.4" fill="none" marker-end="url(#arr-muted)"/>
+
+  <!-- Feedback arrow from SQLite/Library up to Luau Workers -->
+  <path d="M560 260 V241 H654 V223" stroke="#77c08a" stroke-width="1.4" stroke-dasharray="4 3" fill="none" marker-end="url(#arr-gain)"/>
+
+  <!-- ==================== LAYER 3: AUTONOMOUS RESEARCH & MODEL LANES ==================== -->
+  <rect x="18" y="406" width="1084" height="158" rx="10" fill="#1b1a17" stroke="#3a3224"/>
+  <text x="32" y="425" class="sans band-label" fill="#c7a568">OFF-PATH INTELLIGENCE · AUTONOMOUS FIVE-ARENA RESEARCH &amp; MODEL LANES</text>
+
+  <!-- 3A. Three pi Model Lanes -->
+  <g transform="translate(32, 436)">
+    <rect width="318" height="114" rx="8" fill="#1f1d19" stroke="#6f582c"/>
+    <text x="14" y="20" class="sans card-eyebrow" fill="#d4aa5e">MODEL LANES · AGENT/ (PI)</text>
+    <text x="14" y="39" class="sans card-title">Three Specialized LLM Lanes</text>
+    <text x="14" y="60" class="sans card-body">• <tspan class="mono" fill="#e6e3dd">desk</tspan> — pre-open, slots &amp; loss-step selection</text>
+    <text x="14" y="78" class="sans card-body">• <tspan class="mono" fill="#e6e3dd">research</tspan> — Luau authoring, coding &amp; mutation</text>
+    <text x="14" y="96" class="sans card-body">• <tspan class="mono" fill="#e6e3dd">review</tspan> — post-seal session memory &amp; skills</text>
+  </g>
+
+  <!-- 3B. Five-Arena Evaluators -->
+  <g transform="translate(382, 436)">
+    <rect width="388" height="114" rx="8" fill="#1f1d19" stroke="#6f582c"/>
+    <text x="14" y="20" class="sans card-eyebrow" fill="#d4aa5e">EVALUATORS · NIVRA-RESEARCH</text>
+    <text x="14" y="39" class="sans card-title">Five-Arena Replay &amp; Binary Caches</text>
+    <text x="14" y="59" class="mono card-mono" fill="#d9c6a0">cash_swing · cash_intraday · options:{open,midday,afternoon}</text>
+    <text x="14" y="79" class="sans card-body">• <tspan class="mono" font-size="10.5">archive_bars</tspan> (NVABC001) · <tspan class="mono" font-size="10.5">minute_replay</tspan> (NVMRC002)</text>
+    <text x="14" y="97" class="sans card-body">• <tspan class="mono" font-size="10.5">quote_replay</tspan> · <tspan class="mono" font-size="10.5">option_backtest</tspan> (NVOBC001) · 1x/2x spreads</text>
+  </g>
+
+  <!-- 3C. Qualification Pipeline -->
+  <g transform="translate(802, 436)">
+    <rect width="286" height="114" rx="8" fill="#1f1d19" stroke="#3f6e4d"/>
+    <text x="14" y="20" class="sans card-eyebrow" fill="#77c08a">STATISTICAL QUALIFICATION</text>
+    <text x="14" y="39" class="sans card-title">Explore → Validate → Forward</text>
+    <text x="14" y="60" class="sans card-body">• Frozen partitions &amp; 1-bit Validate budget</text>
+    <text x="14" y="78" class="sans card-body">• Nightly shadow scoreboard &amp; Pocock checks</text>
+    <text x="14" y="96" class="sans card-body">• Graduates <tspan class="mono" fill="#8cd19d">eligible</tspan> versions for Desk</text>
+  </g>
+
+  <!-- Layer 3 Horizontal Arrows -->
+  <path d="M350 493 H379" stroke="#d4aa5e" stroke-width="1.6" fill="none" marker-end="url(#arr-warn)"/>
+  <path d="M770 493 H799" stroke="#77c08a" stroke-width="1.6" fill="none" marker-end="url(#arr-gain)"/>
+
+  <!-- Vertical Connectors: Layer 2 <-> Layer 3 (cleanly separated rails) -->
+  <!-- TimescaleDB -> Evaluators -->
+  <path d="M236 366 V394 H526 V433" stroke="#8b8780" stroke-width="1.4" fill="none" marker-end="url(#arr-muted)"/>
+  <text x="246" y="390" class="sans edge-label">historical bars &amp; tapes</text>
+
+  <!-- Desk Lane -> SQLite Mailbox -->
+  <path d="M132 436 V380 H452 V369" stroke="#d4aa5e" stroke-width="1.4" fill="none" marker-end="url(#arr-warn)"/>
+  <text x="46" y="384" class="sans edge-label">desk choices</text>
+
+  <!-- Qualification -> Strategy Library -->
+  <path d="M945 436 V386 H660 V369" stroke="#77c08a" stroke-width="1.4" fill="none" marker-end="url(#arr-gain)"/>
+  <text x="732" y="382" class="sans edge-label">promoted strategies</text>
 </svg>
