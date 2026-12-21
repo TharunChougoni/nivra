@@ -1,9 +1,7 @@
 # Operations
 
-This guide covers operator procedures for a paper host.
-Every command that modifies a paper book requires `--confirm-paper-review`.
-Never edit `paper.sqlite`, `current.json`, seals, or usage journals by hand.
-Never print tokens, `auth.json`, or account payloads.
+This guide covers host setup, service management, configuration updates, rollover, recovery, and releases.
+Commands that modify a book require `--confirm-paper-review` so every state change is logged cleanly.
 
 ## Services and files
 

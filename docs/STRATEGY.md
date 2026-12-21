@@ -1,8 +1,7 @@
 # Strategy contract and execution
 
-Nivra runs one continuing paper account across three funded capital sleeves.
-It trades long-only NSE cash equities, ETFs, and buy-only Nifty weekly options.
-Futures, stock options, short options, leverage, and live orders are out of scope.
+Nivra runs one continuing account across three funded capital sleeves.
+The current execution scope covers long NSE cash equities, ETFs, and long Nifty weekly options.
 
 ## Three capital sleeves
 

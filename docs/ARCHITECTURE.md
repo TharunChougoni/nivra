@@ -1,8 +1,7 @@
 # Architecture
 
 Nivra is an eight-crate Cargo workspace paired with a TypeScript `pi` agent package under `agent/`.
-The `nivra` binary runs the paper controller and serves the read-only dashboard.
-Nivra contains no live order path.
+The `nivra` binary runs the trading controller, hardened strategy workers, and embedded dashboard server.
 
 ![Nivra architecture](assets/architecture.svg)
 

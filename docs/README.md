@@ -1,13 +1,12 @@
 # Nivra documentation
 
-This index organizes all guides by application area.
-Browse the [HTML documentation site](https://tharunchougoni.github.io/nivra/) on GitHub Pages.
-Run `node scripts/build-docs.mjs` to build a local HTML copy under `docs/html/` (`docs/html/index.html`).
+This index organizes all technical guides by application area.
+Browse the hosted HTML site at [tharunchougoni.github.io/nivra](https://tharunchougoni.github.io/nivra/).
 
 ## Overview
 
-- [Project README](../README.md) — capabilities, repository layout, and quick start.
-- [Direction](DIRECTION.md) — paper-only mandate and why algorithms execute instead of models.
+- [Project README](../README.md) — vision, built components, repository layout, and quick start.
+- [Direction](DIRECTION.md) — roadmap to autonomous research and live trading, and model-vs-code design.
 - [Changelog](../CHANGELOG.md) — unreleased changes and upgrade notes. Earlier history is in Git tags.
 
 ## Architecture and runtime

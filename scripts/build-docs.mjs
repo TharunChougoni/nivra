@@ -487,37 +487,6 @@ button, input { font: inherit; color: inherit; }
 
 .mobile-brand { display: none; text-decoration: none; }
 
-.status-pills {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.status-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: var(--radius-chip);
-  border: 1px solid var(--c-line);
-  background: var(--c-raised);
-  color: var(--c-text-2);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.status-chip.gain {
-  border-color: transparent;
-  background: var(--c-gain-soft);
-  color: var(--c-gain);
-}
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--c-gain);
-}
-
 .search-wrap {
   position: relative;
   width: 280px;
@@ -941,7 +910,6 @@ tr:last-child td { border-bottom: 0; }
   .topbar { left: 0; padding: 0 14px; }
   .menu-btn { display: inline-flex; align-items: center; }
   .mobile-brand { display: inline-flex; }
-  .status-pills { display: none; }
   .sidebar { transform: translateX(-100%); transition: transform 180ms var(--ease-out); }
   .sidebar.open { transform: translateX(0); box-shadow: var(--shadow-pop); }
   .backdrop.open { display: block; }
@@ -1126,10 +1094,6 @@ function renderPage(page, idx, rendered) {
     <a class="mobile-brand" href="index.html" aria-label="Nivra documentation">
       <span class="wordmark">nivra<span class="wordmark-dot" aria-hidden="true"></span></span>
     </a>
-    <div class="status-pills">
-      <span class="status-chip gain"><span class="status-dot" aria-hidden="true"></span>ASD-STE100</span>
-      <span class="status-chip">Paper only</span>
-    </div>
     <div class="search-wrap">
       <div class="search-box">
         <input id="search-input" type="search" placeholder="Search docs" autocomplete="off" aria-label="Search documentation">
@@ -1154,7 +1118,7 @@ function renderPage(page, idx, rendered) {
         ${rendered.html}
         ${pager}
         <footer class="site-footer">
-          Source: <code>${escapeHtml(page.src)}</code> · Built with <code>scripts/build-docs.mjs</code> · Paper trading only.
+          Source: <code>${escapeHtml(page.src)}</code>
         </footer>
       </main>
     </div>

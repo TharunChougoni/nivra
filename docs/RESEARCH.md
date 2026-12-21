@@ -1,7 +1,6 @@
 # Research loop and backtesting
 
-Research writes, tests, and qualifies strategies separately from the paper book.
-Research never places orders or modifies a running trading session.
+The research subsystem develops, backtests, and qualifies strategies independently from the live controller loop.
 
 Use `archive_bars_luau_v1` for `cash_swing` daily-bar rebalance strategies.
 Use `strategy_actions_luau_v1` for `cash_intraday` and `options` action strategies.

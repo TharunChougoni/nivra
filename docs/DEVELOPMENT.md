@@ -1,6 +1,6 @@
 # Development and releases
 
-Nivra contains three build units. Build and test on a development host, never on the paper host.
+Nivra contains three build units compiled and tested on the development host.
 
 | Unit | Path | Toolchain |
 | --- | --- | --- |
@@ -77,8 +77,6 @@ source .qa/env.sh
 target/debug/nivra-tools qa-smoke --intraday-strategy intraday_open_breakout \
   --allow-zero-trades --output .qa/diagnostic.json
 ```
-
-Never commit `.qa/` or copy live broker tokens or webhook secrets into it.
 
 ## Benchmarks and developer tools
 

@@ -1,8 +1,7 @@
 # Dashboard
 
-The dashboard is a read-only React `v2` web application served by `nivra` at `http://127.0.0.1:8771/`.
-The binary embeds the compiled Vite bundle (`rust/nivra-web/src/web/v2/bundle/`), so page load requires no Node process, CDN, or provider call.
-The dashboard provides no trading controls.
+The dashboard is an embedded React `v2` web application served by `nivra` at `http://127.0.0.1:8771/`.
+The binary embeds the compiled Vite bundle (`rust/nivra-web/src/web/v2/bundle/`), so page load requires no Node process, CDN, or external call.
 
 ## Open the dashboard
 

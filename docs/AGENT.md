@@ -2,9 +2,8 @@
 
 Nivra runs language models through the TypeScript `pi` package under `agent/` in three lanes.
 Each lane has its own session directory (`model/agent/pi/<lane>/`), prompt (`agent/prompts/<lane>.md`), model, and daily budget.
-Pi owns provider calls, sessions, compaction, and usage reporting.
-Rust owns scheduling, briefs, tool schemas, budgets, and choice validation.
-No lane has a tool that places an order.
+Pi handles provider calls, sessions, compaction, and usage tracking.
+Rust handles scheduling, briefs, tool schemas, budgets, and choice validation.
 
 | Lane | Role | Responsibility | Turn output |
 | --- | --- | --- | --- |
