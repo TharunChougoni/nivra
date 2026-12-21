@@ -9,7 +9,9 @@
     "max_spread_bps": 5,
     "promotion": {
       "order": "falling",
-      "min_move_bps": 15
+      "min_move_bps": 15,
+      "min_price": 100,
+      "max_price": 4000
     },
     "stop_cooldown_ms": 1800000,
     "loss_exit_bps": -20,
@@ -22,8 +24,8 @@
     "loser_cut_ms": 1500000,
     "loser_cut_bps": 35,
     "stop_base_bps": 38,
-    "stop_vol_mult": 5,
+    "stop_vol_mult": 2.0,
     "min_stop_bps": 55,
-    "max_stop_bps": 180
+    "max_stop_bps": 105
   }
 }

@@ -141,7 +141,9 @@ alone has no effect when the code never reads it.
     "conviction_bps": 9000,
     "promotion": {
       "order": "rising",
-      "min_move_bps": 35
+      "min_move_bps": 35,
+      "min_price": 100,
+      "max_price": 5000
     },
     "hold_ms": 7200000,
     "stop_cooldown_ms": 1800000,
@@ -266,7 +268,9 @@ window. If a requested range intersects sealed data, stop and use Explore.
     "conviction_bps": 9000,
     "promotion": {
       "order": "rising",
-      "min_move_bps": 35
+      "min_move_bps": 35,
+      "min_price": 100,
+      "max_price": 5000
     },
     "hold_ms": 7200000,
     "stop_cooldown_ms": 1800000,

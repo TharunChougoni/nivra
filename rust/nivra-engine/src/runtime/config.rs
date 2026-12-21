@@ -759,9 +759,12 @@ impl Config {
     }
 
     /// The inline planner, validated. `None` when the config names none.
-    /// Loading a configured planner also warns when the verified calendar is
-    /// inside its expiry horizon, so `config-check` and startup surface it.
+    /// Loading a configured planner also warns once per distinct expiry notice
+    /// when the verified calendar is inside its expiry horizon, so
+    /// `config-check` and startup surface it without repeating every minute.
     pub(crate) fn planner(&self) -> Result<Option<super::planner::PlannerConfig>> {
+        static LAST_CALENDAR_WARNING: std::sync::Mutex<Option<String>> =
+            std::sync::Mutex::new(None);
         if let Some(planner) = &self.planner {
             if let Ok(calendar) = self.verified_calendar()
                 && let Ok(coverage) = calendar_coverage(
@@ -771,8 +774,11 @@ impl Config {
                     local(millis()).date_naive(),
                 )
                 && let Some(warning) = calendar_expiry_warning(&coverage)
+                && let Ok(mut last) = LAST_CALENDAR_WARNING.lock()
+                && last.as_deref() != Some(warning.as_str())
             {
                 eprintln!("{warning}");
+                *last = Some(warning);
             }
             planner.validate()?;
         }

@@ -691,10 +691,15 @@ passes, so read the `actions` count. The check says nothing about profit.
 Use the optional `params.promotion` object to nominate cash candidates before
 they have depth. Set `order` to `rising`, `falling`, or `largest_move`.
 `min_move_bps` defaults to zero and sets the minimum move in that direction
-over the retained price lookback. Nivra evaluates the rule once a second
-and on a strategy change. A nomination keeps its slot for at least ten
-seconds during the same activation. Holdings always get depth, and the
-ranker fills remaining slots. Omit `promotion` to use the ranker alone.
+over the retained price lookback. Optional `min_price`, `max_price`,
+`min_avg_daily_turnover` and `liquid_universe` (default 150 when prepared
+daily average volumes cover a broader exchange universe) bound LTPC
+nominations using causal prepared ADV and current LTPC price so illiquid
+microcaps cannot crowd out liquid stocks on the Full socket. Nivra evaluates
+the rule once a second and on a strategy change. A nomination keeps its slot
+for at least ten seconds during the same activation. Holdings always get
+depth, and the ranker plus top causal-turnover liquid leaders fill remaining
+slots. Omit `promotion` to use the ranker and liquid leaders alone.
 
 ### Strategy replay
 
