@@ -148,10 +148,27 @@ pub(in crate::runtime) struct Frozen {
     pub at_ms: i64,
     pub prospects: Vec<Prospect>,
     pub quotes: BTreeMap<String, Quote>,
+    /// Full receipt clock (including transport arrival `sequence`) captured for
+    /// each frozen quote so same-millisecond supersession cannot pass
+    /// revalidation.
+    pub quote_clocks: BTreeMap<String, nivra_core::intraday::Clock>,
     pub universe: BTreeMap<String, Instrument>,
     /// The Nifty chain, in place of prospects, on the options sleeve.
     pub options: Option<Box<OptionView>>,
 }
+
+fn sample_quote_clock(
+    sample: &nivra_core::execution::Sample,
+    quote: &Quote,
+) -> nivra_core::intraday::Clock {
+    sample
+        .intraday
+        .as_ref()
+        .map(|data| data.clock)
+        .filter(|clock| clock.source == quote.source && clock.receipt == quote.receipt)
+        .unwrap_or_else(|| quote.clock())
+}
+
 impl Frozen {
     /// The options sleeve's frame: the chain the view offers and the holdings.
     pub(in crate::runtime) fn options<'a>(
@@ -172,13 +189,21 @@ impl Frozen {
             .values()
             .filter(|position| position.sleeve == SleeveId::Options)
             .map(|position| position.instrument.key.as_str());
+        let mut quotes = BTreeMap::new();
+        let mut quote_clocks = BTreeMap::new();
+        for key in offered().chain(held) {
+            if let Some(quote) = executable(scan, key, now) {
+                if let Some(sample) = scan.samples.get(key) {
+                    quote_clocks.insert(key.to_owned(), sample_quote_clock(sample, &quote));
+                }
+                quotes.insert(key.to_owned(), quote);
+            }
+        }
         Self {
             at_ms: now,
             prospects: Vec::new(),
-            quotes: offered()
-                .chain(held)
-                .filter_map(|key| executable(scan, key, now).map(|quote| (key.to_owned(), quote)))
-                .collect(),
+            quotes,
+            quote_clocks,
             universe: offered()
                 .filter_map(|key| instrument(key).map(|i| (key.to_owned(), i.clone())))
                 .collect(),
@@ -204,26 +229,34 @@ impl Frozen {
             .iter()
             .filter_map(|prospect| instrument(&prospect.key).map(|i| (i.key.clone(), i.clone())))
             .collect();
-        let quotes = prospects
+        let mut quotes = BTreeMap::new();
+        let mut quote_clocks = BTreeMap::new();
+        for key in prospects.iter().map(|prospect| &prospect.key) {
+            if let Some(quote) = executable(scan, key, now) {
+                if let Some(sample) = scan.samples.get(key) {
+                    quote_clocks.insert(key.clone(), sample_quote_clock(sample, &quote));
+                }
+                quotes.insert(key.clone(), quote);
+            }
+        }
+        for (key, _) in p
+            .positions
             .iter()
-            .map(|prospect| &prospect.key)
-            .filter_map(|key| executable(scan, key, now).map(|quote| (key.clone(), quote)))
-            .chain(
-                p.positions
-                    .iter()
-                    .filter(|(_, position)| position.sleeve == SleeveId::CashIntraday)
-                    .filter_map(|(key, _)| {
-                        let quote = scan.samples.get(key)?.executable.as_ref()?;
-                        quote
-                            .fresh(now, nivra_core::market::MAX_FINANCIAL_AGE_MS)
-                            .then(|| (key.clone(), quote.clone()))
-                    }),
-            )
-            .collect();
+            .filter(|(_, position)| position.sleeve == SleeveId::CashIntraday)
+        {
+            if let Some(sample) = scan.samples.get(key)
+                && let Some(quote) = sample.executable.as_ref()
+                && quote.fresh(now, nivra_core::market::MAX_FINANCIAL_AGE_MS)
+            {
+                quote_clocks.insert(key.clone(), sample_quote_clock(sample, quote));
+                quotes.insert(key.clone(), quote.clone());
+            }
+        }
         Self {
             at_ms: now,
             prospects,
             quotes,
+            quote_clocks,
             universe,
             options: None,
         }
@@ -245,6 +278,7 @@ struct InFlight {
     writer: Option<Assignment>,
     observed_at: i64,
     quotes: BTreeMap<String, Quote>,
+    quote_clocks: BTreeMap<String, nivra_core::intraday::Clock>,
     instruments: Vec<Instrument>,
     immediate_error: Option<&'static str>,
     commit_id: Option<StrategyCommitId>,
@@ -692,6 +726,7 @@ impl StrategyRun {
             writer,
             observed_at: frozen.at_ms,
             quotes: frozen.quotes,
+            quote_clocks: frozen.quote_clocks,
             instruments: Vec::new(),
             immediate_error: None,
             commit_id: None,
@@ -1029,13 +1064,19 @@ impl StrategyRun {
         }
         .evaluate(
             |key| {
-                scan.samples
+                let sample = scan.samples.get(key)?;
+                let quote = sample.executable.as_ref()?;
+                if flight
+                    .quote_clocks
                     .get(key)
-                    .and_then(|sample| sample.executable.as_ref())
-                    .map(|quote| CurrentReceipt {
-                        quote,
-                        available_at_ms: quote.receipt,
-                    })
+                    .is_some_and(|observed| *observed != sample_quote_clock(sample, quote))
+                {
+                    return None;
+                }
+                Some(CurrentReceipt {
+                    quote,
+                    available_at_ms: quote.receipt,
+                })
             },
             clock,
         )?;
@@ -1153,10 +1194,14 @@ impl StrategyRun {
         )?;
         tx.commit()?;
         for (key, quote) in &remaining {
-            if let Some(current) = scan
-                .samples
-                .get_mut(key)
-                .and_then(|sample| sample.executable.as_mut())
+            if let Some(sample) = scan.samples.get_mut(key)
+                && sample.executable.as_ref().is_some_and(|current| {
+                    flight
+                        .quote_clocks
+                        .get(key)
+                        .is_none_or(|observed| *observed == sample_quote_clock(sample, current))
+                })
+                && let Some(current) = sample.executable.as_mut()
             {
                 nivra_core::decision::sync_remaining_depth(current, quote);
             }
@@ -1255,5 +1300,44 @@ mod tests {
             key("WAKEFIT"),
             at + SIZING_REFUSAL_COOLDOWN_MS
         ));
+    }
+
+    #[test]
+    fn sample_quote_clock_preserves_same_ms_frame_sequence_identity() {
+        let now = 1_797_829_000_000_i64;
+        let quote = Quote {
+            bid: Price::parse("100.00").unwrap(),
+            ask: Price::parse("100.05").unwrap(),
+            bid_units: 100,
+            deeper_bids: Vec::new(),
+            ask_units: 100,
+            source: now,
+            receipt: now,
+        };
+        let mut sample = nivra_core::execution::Sample::default();
+        let make = |sequence| {
+            nivra_core::intraday::Features::reduce(nivra_core::intraday::Receipt {
+                clock: nivra_core::intraday::Clock {
+                    source: now,
+                    receipt: now,
+                    sequence,
+                },
+                vwap: None,
+                volume: None,
+                buy_quantity: None,
+                sell_quantity: None,
+                touch: Some(quote.clone()),
+                levels: nivra_core::intraday::Levels::default(),
+            })
+        };
+        sample.observe_intraday(make(1));
+        let first = sample_quote_clock(&sample, &quote);
+        assert_eq!(first.sequence, 1);
+
+        let replaced = sample.observe_intraday(make(2));
+        assert!(replaced);
+        let second = sample_quote_clock(&sample, &quote);
+        assert_eq!(second.sequence, 2);
+        assert_ne!(first, second);
     }
 }

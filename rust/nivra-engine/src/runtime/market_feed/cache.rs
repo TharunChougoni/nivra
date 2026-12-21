@@ -513,11 +513,10 @@ impl Cache {
             Cow::Borrowed("chain")
         } else if (!self.shortlist_keys.is_empty() && self.shortlist_keys.contains(key))
             || (!self.strategy_keys.is_empty() && self.strategy_keys.contains(key))
-            || (!self.tape_keys.is_empty() && self.tape_keys.contains(key))
         {
-            // A tape key is the ranking's own evidence for the same candidate
-            // set, so it counts under the shortlist family a reader knows.
             Cow::Borrowed("shortlist")
+        } else if !self.tape_keys.is_empty() && self.tape_keys.contains(key) {
+            Cow::Borrowed("tape")
         } else if in_screening.unwrap_or_else(|| self.screening_keys.contains(key)) {
             Cow::Borrowed("universe")
         } else if !self.index_keys.is_empty() && self.index_keys.contains(key) {

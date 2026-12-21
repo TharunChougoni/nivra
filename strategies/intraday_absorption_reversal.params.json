@@ -10,6 +10,10 @@
     "promotion": {
       "order": "falling",
       "min_move_bps": 15,
+      "max_move_bps": 260,
+      "max_range_position_bps": 4500,
+      "max_relative_move_bps": -15,
+      "max_volatility_bps": 42,
       "min_price": 100,
       "max_price": 4000
     },
@@ -24,7 +28,7 @@
     "loser_cut_ms": 1500000,
     "loser_cut_bps": 35,
     "stop_base_bps": 38,
-    "stop_vol_mult": 2.0,
+    "stop_vol_mult": 2,
     "min_stop_bps": 55,
     "max_stop_bps": 105
   }

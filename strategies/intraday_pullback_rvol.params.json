@@ -13,8 +13,11 @@
     "exit_slip_bps": 12,
     "conviction_bps": 9000,
     "promotion": {
-      "order": "falling",
+      "order": "pullback",
       "min_move_bps": 10,
+      "max_move_bps": 120,
+      "min_range_position_bps": 4500,
+      "max_volatility_bps": 40,
       "min_price": 100,
       "max_price": 5000
     },

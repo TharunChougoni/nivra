@@ -237,8 +237,10 @@ impl Controller {
                     {
                         run.request_observation();
                     }
-                    let full = self.full_strategy_depth();
+                    let allow_cash_observation = !self.full_strategy_depth()
+                        || matches!(kind, ReadKind::Held | ReadKind::Depth);
                     if outcome.failure.is_none()
+                        && allow_cash_observation
                         && let Some(run) = self.runs.get_mut(&SleeveId::CashIntraday)
                         && self.strategy_inputs.rest_read(
                             &self.scan,
@@ -246,7 +248,6 @@ impl Controller {
                             receipt,
                             millis(),
                         )
-                        && (!full || matches!(kind, ReadKind::Held))
                     {
                         run.request_observation();
                     }

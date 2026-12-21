@@ -63,6 +63,7 @@ impl Link {
             socket.reconnects = socket.reconnects.saturating_add(1);
             if self.mode == SocketMode::Full {
                 cache.depth_updates.prospects.clear();
+                cache.depth_updates.chain.clear();
                 cache.depth_updates.reconnected = true;
             }
             // A segment phase belongs to the connection that reported it. A
@@ -196,13 +197,19 @@ impl Link {
         };
         let mut selected = Vec::new();
         if let Some(families) = &mut dynamic.families {
-            let spots = {
+            let spots: BTreeMap<String, nivra_core::finance::Price> = {
                 let cache = self.cache.lock().map_err(|_| "feed_cache_unavailable")?;
-                cache
-                    .ltpc
-                    .points
+                self.settings
+                    .derivatives
+                    .underlyings
                     .iter()
-                    .map(|(key, point)| (key.clone(), point.price))
+                    .filter_map(|key| {
+                        cache
+                            .ltpc
+                            .points
+                            .get(key)
+                            .map(|point| (key.clone(), point.price))
+                    })
                     .collect()
             };
             selected = families.select(&spots);

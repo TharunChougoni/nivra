@@ -15,6 +15,9 @@
     "promotion": {
       "order": "rising",
       "min_move_bps": 20,
+      "min_relative_move_bps": 20,
+      "min_range_position_bps": 6500,
+      "max_volatility_bps": 45,
       "min_price": 100,
       "max_price": 5000
     },

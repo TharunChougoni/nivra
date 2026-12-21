@@ -142,6 +142,9 @@ alone has no effect when the code never reads it.
     "promotion": {
       "order": "rising",
       "min_move_bps": 35,
+      "min_relative_move_bps": 30,
+      "min_range_position_bps": 7000,
+      "max_volatility_bps": 45,
       "min_price": 100,
       "max_price": 5000
     },
@@ -269,6 +272,9 @@ window. If a requested range intersects sealed data, stop and use Explore.
     "promotion": {
       "order": "rising",
       "min_move_bps": 35,
+      "min_relative_move_bps": 30,
+      "min_range_position_bps": 7000,
+      "max_volatility_bps": 45,
       "min_price": 100,
       "max_price": 5000
     },

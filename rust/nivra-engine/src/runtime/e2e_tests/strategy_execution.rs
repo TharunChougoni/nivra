@@ -90,6 +90,7 @@ fn e2e_cash_strategy_worker_fills_marks_stops_and_stale_quote_refusal() {
             features: BTreeMap::from([(nivra_core::strategy::Feature::Price, 103.5)]),
         }],
         quotes: BTreeMap::from([(inst.key.clone(), quote)]),
+        quote_clocks: BTreeMap::new(),
         universe: BTreeMap::from([(inst.key.clone(), inst.clone())]),
         options: None,
     };
@@ -163,6 +164,7 @@ fn e2e_cash_strategy_worker_fills_marks_stops_and_stale_quote_refusal() {
         at_ms: skip_at,
         prospects: Vec::new(),
         quotes: BTreeMap::new(),
+        quote_clocks: BTreeMap::new(),
         universe: BTreeMap::new(),
         options: None,
     };
@@ -212,6 +214,7 @@ fn e2e_cash_strategy_worker_fills_marks_stops_and_stale_quote_refusal() {
             at_ms: opt_skip_at,
             prospects: Vec::new(),
             quotes: BTreeMap::new(),
+            quote_clocks: BTreeMap::new(),
             universe: BTreeMap::new(),
             options: Some(Box::new(view)),
         },

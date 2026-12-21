@@ -83,6 +83,7 @@ impl Transport for Network {
             }
         }
         let stream = stream.ok_or("feed_connect_failed")?;
+        let _ = stream.set_nodelay(true);
         stream
             .set_read_timeout(Some(Duration::from_millis(
                 self.settings.handshake_io_timeout_ms,

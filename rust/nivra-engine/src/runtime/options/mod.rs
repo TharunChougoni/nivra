@@ -33,12 +33,16 @@ pub(crate) fn spot_quote(
         return None;
     }
     let (price, source_at, received_at) = index.point(&c.nifty_options.underlying_key)?;
-    // The original receipt is the financial freshness clock; the exchange
-    // source stamp must not be later than that receipt.
+    // Both the exchange source stamp and local receipt must be inside the
+    // two-second financial freshness bound, and source must not lead receipt.
     if received_at <= 0
+        || source_at <= 0
         || source_at > received_at
         || !now
             .checked_sub(received_at)
+            .is_some_and(|age| (0..=nivra_core::market::MAX_FINANCIAL_AGE_MS).contains(&age))
+        || !now
+            .checked_sub(source_at)
             .is_some_and(|age| (0..=nivra_core::market::MAX_FINANCIAL_AGE_MS).contains(&age))
     {
         return None;

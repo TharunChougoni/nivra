@@ -13,6 +13,13 @@ use super::Prospect;
 pub(crate) const MAX_ENTRY_KEYS: usize = 20;
 pub(crate) const REFRESH_MS: i64 = 1_000;
 const RESIDENCY_MS: i64 = 10_000;
+/// A promoted resident that still has no fresh executable quote after this
+/// grace period yields its slot so a live liquid candidate can take over.
+const STALE_RESIDENCY_MS: i64 = 4_000;
+/// Per-key LTPC recency ceiling so silent or halted names cannot remain
+/// promotable solely because the shared screening socket is receiving other
+/// symbols.
+const MAX_SCREENING_AGE_MS: i64 = 60_000;
 /// When daily average volumes are loaded across the full exchange universe,
 /// screen LTPC nominations within this many top causal-turnover names so
 /// illiquid microcaps cannot crowd out liquid stocks on the Full socket.
@@ -25,6 +32,9 @@ enum Order {
     Rising,
     Falling,
     LargestMove,
+    /// Controlled pullback: negative short-term move while remaining elevated
+    /// in the lookback range rather than free-falling at session lows.
+    Pullback,
 }
 
 /// The optional `params.promotion` declaration belongs to the strategy's
@@ -36,6 +46,8 @@ pub(crate) struct Screen {
     #[serde(default)]
     min_move_bps: f64,
     #[serde(default)]
+    max_move_bps: Option<f64>,
+    #[serde(default)]
     min_price: Option<f64>,
     #[serde(default)]
     max_price: Option<f64>,
@@ -43,6 +55,23 @@ pub(crate) struct Screen {
     min_avg_daily_turnover: Option<f64>,
     #[serde(default)]
     liquid_universe: Option<usize>,
+    #[serde(default)]
+    min_range_position_bps: Option<u32>,
+    #[serde(default)]
+    max_range_position_bps: Option<u32>,
+    #[serde(default)]
+    min_relative_move_bps: Option<f64>,
+    #[serde(default)]
+    max_relative_move_bps: Option<f64>,
+    #[serde(default)]
+    max_volatility_bps: Option<f64>,
+}
+
+struct ScreenMetrics {
+    move_bps: f64,
+    relative_move_bps: Option<f64>,
+    range_position: Option<f64>,
+    volatility_bps: Option<f64>,
 }
 
 impl Screen {
@@ -56,12 +85,22 @@ impl Screen {
         if !screen.min_move_bps.is_finite() || screen.min_move_bps < 0.0 {
             return Err("strategy_promotion_invalid");
         }
-        if screen.min_price.is_some_and(|v| !v.is_finite() || v < 0.0)
+        if screen
+            .max_move_bps
+            .is_some_and(|v| !v.is_finite() || v <= 0.0 || v < screen.min_move_bps)
+            || screen.min_price.is_some_and(|v| !v.is_finite() || v < 0.0)
             || screen.max_price.is_some_and(|v| !v.is_finite() || v <= 0.0)
             || screen
                 .min_avg_daily_turnover
                 .is_some_and(|v| !v.is_finite() || v < 0.0)
             || screen.liquid_universe == Some(0)
+            || screen.min_range_position_bps.is_some_and(|v| v > 10_000)
+            || screen.max_range_position_bps.is_some_and(|v| v > 10_000)
+            || screen.min_relative_move_bps.is_some_and(|v| !v.is_finite())
+            || screen.max_relative_move_bps.is_some_and(|v| !v.is_finite())
+            || screen
+                .max_volatility_bps
+                .is_some_and(|v| !v.is_finite() || v <= 0.0)
         {
             return Err("strategy_promotion_invalid");
         }
@@ -70,17 +109,120 @@ impl Screen {
         {
             return Err("strategy_promotion_invalid");
         }
+        if let (Some(lo), Some(hi)) = (screen.min_range_position_bps, screen.max_range_position_bps)
+            && lo > hi
+        {
+            return Err("strategy_promotion_invalid");
+        }
+        if let (Some(lo), Some(hi)) = (screen.min_relative_move_bps, screen.max_relative_move_bps)
+            && lo > hi
+        {
+            return Err("strategy_promotion_invalid");
+        }
         Ok(screen)
     }
 
-    fn score(&self, price_move: f64) -> Option<f64> {
-        let score = match self.order {
-            Order::Rising => price_move,
-            Order::Falling => -price_move,
-            Order::LargestMove => price_move.abs(),
+    fn score(&self, metrics: &ScreenMetrics) -> Option<f64> {
+        let directional = match self.order {
+            Order::Rising => metrics.move_bps,
+            Order::Falling | Order::Pullback => -metrics.move_bps,
+            Order::LargestMove => metrics.move_bps.abs(),
         };
-        (score > 0.0 && score >= self.min_move_bps).then_some(score)
+        if !(directional > 0.0 && directional >= self.min_move_bps) {
+            return None;
+        }
+        if self.max_move_bps.is_some_and(|hi| directional > hi) {
+            return None;
+        }
+        if let Some(lo) = self.min_range_position_bps
+            && !metrics
+                .range_position
+                .is_some_and(|rpos| rpos * 10_000.0 >= f64::from(lo))
+        {
+            return None;
+        }
+        if let Some(hi) = self.max_range_position_bps
+            && !metrics
+                .range_position
+                .is_some_and(|rpos| rpos * 10_000.0 <= f64::from(hi))
+        {
+            return None;
+        }
+        if let Some(lo) = self.min_relative_move_bps
+            && !metrics.relative_move_bps.is_some_and(|mrel| mrel >= lo)
+        {
+            return None;
+        }
+        if let Some(hi) = self.max_relative_move_bps
+            && !metrics.relative_move_bps.is_some_and(|mrel| mrel <= hi)
+        {
+            return None;
+        }
+        if let Some(hi) = self.max_volatility_bps
+            && metrics.volatility_bps.is_some_and(|vol| vol > hi)
+        {
+            return None;
+        }
+        Some(match self.order {
+            Order::Pullback => {
+                let rpos = metrics.range_position.unwrap_or(0.5);
+                let vol_pen = metrics.volatility_bps.unwrap_or(0.0) * 0.4;
+                (rpos * 100.0 + directional.min(60.0) * 0.5 - vol_pen).max(0.01)
+            }
+            _ => directional,
+        })
     }
+}
+
+fn sample_seen_recent(sample: &nivra_core::execution::Sample, now: i64) -> bool {
+    sample.seen > 0
+        && now
+            .checked_sub(sample.seen)
+            .is_some_and(|age| (0..=MAX_SCREENING_AGE_MS).contains(&age))
+        && sample.source.is_none_or(|source| {
+            now.checked_sub(source)
+                .is_some_and(|age| (0..=MAX_SCREENING_AGE_MS).contains(&age))
+        })
+}
+
+fn sample_lookback_shape(sample: &nivra_core::execution::Sample) -> (Option<f64>, Option<f64>) {
+    let lookback = nivra_core::strategy::default_lookback_samples();
+    let start = sample.history.len().saturating_sub(lookback);
+    let slice = &sample.history[start..];
+    if slice.len() <= 1 {
+        return (None, None);
+    }
+    let Some(current) = sample_price(sample) else {
+        return (None, None);
+    };
+    let mut lo = current;
+    let mut hi = current;
+    let mut prev: Option<f64> = None;
+    let mut returns = Vec::with_capacity(slice.len().saturating_sub(1));
+    for price in slice {
+        let p = price.amount().to_f64();
+        if !p.is_finite() || p <= 0.0 {
+            continue;
+        }
+        lo = lo.min(p);
+        hi = hi.max(p);
+        if let Some(first) = prev {
+            returns.push((p / first - 1.0) * 10_000.0);
+        }
+        prev = Some(p);
+    }
+    let range_position = (hi > lo).then(|| (current - lo) / (hi - lo));
+    let volatility_bps = (!returns.is_empty()).then(|| {
+        let mean = returns.iter().sum::<f64>() / returns.len() as f64;
+        (returns.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / returns.len() as f64).sqrt()
+    });
+    (range_position, volatility_bps)
+}
+
+fn sample_book_locked(sample: &nivra_core::execution::Sample, now: i64) -> bool {
+    sample.executable.as_ref().is_some_and(|quote| {
+        quote.fresh(now, MAX_FINANCIAL_AGE_MS) && (quote.bid_units == 0 || quote.ask_units == 0)
+    })
 }
 
 fn sample_price(sample: &nivra_core::execution::Sample) -> Option<f64> {
@@ -133,12 +275,16 @@ impl Selection {
         let mut moves = Vec::new();
         let mut liquid_ranked = Vec::new();
         for (key, sample) in &scan.samples {
+            if !sample_seen_recent(sample, now) {
+                continue;
+            }
             let Some(value) = screening_move(sample, now) else {
                 continue;
             };
             let key = key.as_str();
             moves.push((key, sample, value));
             if !held.contains(key)
+                && !sample_book_locked(sample, now)
                 && let Some(turnover) = sample_turnover(sample)
             {
                 liquid_ranked.push((key, sample, turnover));
@@ -177,32 +323,59 @@ impl Selection {
                 .collect()
         });
 
+        let needs_shape = screen.is_some_and(|s| {
+            matches!(s.order, Order::Pullback)
+                || s.min_range_position_bps.is_some()
+                || s.max_range_position_bps.is_some()
+                || s.max_volatility_bps.is_some()
+        });
+        let market_median = self.market_median;
         let mut nominees = moves
             .into_iter()
             .filter(|(key, sample, _)| {
                 !held.contains(*key)
+                    && !sample_book_locked(sample, now)
                     && price_ok(sample)
                     && turnover_ok(sample)
                     && liquid_pool.as_ref().is_none_or(|pool| pool.contains(key))
             })
-            .filter_map(|(key, _, value)| screen?.score(value).map(|score| (key, score)))
+            .filter_map(|(key, sample, value)| {
+                let screen = screen?;
+                let (range_position, volatility_bps) = if needs_shape {
+                    sample_lookback_shape(sample)
+                } else {
+                    (None, None)
+                };
+                let metrics = ScreenMetrics {
+                    move_bps: value,
+                    relative_move_bps: market_median.map(|median| value - median),
+                    range_position,
+                    volatility_bps,
+                };
+                screen.score(&metrics).map(|score| (key, score))
+            })
             .collect::<Vec<_>>();
         nominees.sort_unstable_by(|(a, x), (b, y)| y.total_cmp(x).then(a.cmp(b)));
 
         let limit = slots.min(MAX_ENTRY_KEYS);
         let mut next = Vec::with_capacity(slots);
-        // Retain residents in their prior order. The new ranking fills the
-        // vacancies in that set, then the ranker and causal liquid leaders fill
-        // any remaining slots.
+        // Retain residents in their prior order while fresh or inside the
+        // initial subscription grace period. Stale residents past
+        // STALE_RESIDENCY_MS yield their slot so live liquid candidates can
+        // take over.
         next.extend(
             self.keys
                 .iter()
                 .filter(|key| {
-                    !held.contains(*key)
-                        && self
-                            .nominated_at
-                            .get(*key)
-                            .is_some_and(|at| now.saturating_sub(*at) < RESIDENCY_MS)
+                    if held.contains(*key) {
+                        return false;
+                    }
+                    let Some(at) = self.nominated_at.get(*key).copied() else {
+                        return false;
+                    };
+                    let age = now.saturating_sub(at);
+                    age < STALE_RESIDENCY_MS
+                        || (age < RESIDENCY_MS && executable(scan, key, now).is_some())
                 })
                 .take(limit)
                 .cloned(),
@@ -228,7 +401,13 @@ impl Selection {
             if next.len() >= slots {
                 break;
             }
-            if !held.contains(key) && !next.iter().any(|candidate| candidate == key) {
+            let sample_ok = scan.samples.get(key).is_none_or(|sample| {
+                !sample_book_locked(sample, now)
+                    && price_ok(sample)
+                    && turnover_ok(sample)
+                    && liquid_pool.as_ref().is_none_or(|pool| pool.contains(key))
+            });
+            if sample_ok && !held.contains(key) && !next.iter().any(|candidate| candidate == key) {
                 next.push(key.to_owned());
             }
         }
@@ -250,16 +429,15 @@ impl Selection {
         top_n: usize,
         covered: impl Fn(&str) -> bool,
     ) -> Vec<Prospect> {
+        let cap = top_n.min(MAX_ENTRY_KEYS);
         indexed_features(
             scan,
-            self.keys
-                .iter()
-                .filter(|key| covered(key))
-                .take(top_n.min(MAX_ENTRY_KEYS)),
+            self.keys.iter().filter(|key| covered(key)),
             now,
             self.market_median,
         )
         .into_iter()
+        .take(cap)
         .enumerate()
         .map(|(rank, row)| Prospect {
             key: row.key,
@@ -375,5 +553,109 @@ mod tests {
             selection.keys(),
             &["NSE_EQ|LIQ_DROP".to_owned(), "NSE_EQ|LIQ_FLAT".to_owned()]
         );
+    }
+
+    #[test]
+    fn pullback_order_prefers_elevated_range_and_evicts_stale_residents() {
+        let now = 1_797_829_000_000;
+        let mut scan = Scanner::default();
+        // Free-falling stock: -100 bps move, range_position = 0.0.
+        for (i, px) in ["1000.00", "996.00", "993.00", "990.00"].iter().enumerate() {
+            let t = now - (3 - i as i64) * 30_000;
+            scan.observe_price(
+                t,
+                "NSE_EQ|CRASH",
+                Price::parse(px).unwrap(),
+                t,
+                t,
+                2_000,
+                None,
+            )
+            .unwrap();
+        }
+        // Controlled pullback: starts 1000, dips to 994, rebounds to 1002, now 998.5
+        // (-15 bps move, range_position = (998.5-994)/(1002-994) = 0.5625).
+        for (i, px) in ["1000.00", "994.00", "1002.00", "998.50"]
+            .iter()
+            .enumerate()
+        {
+            let t = now - (3 - i as i64) * 30_000;
+            scan.observe_price(
+                t,
+                "NSE_EQ|PULLBACK",
+                Price::parse(px).unwrap(),
+                t,
+                t,
+                2_000,
+                None,
+            )
+            .unwrap();
+        }
+        // Stale stock whose last LTPC tick was 90s ago even if scan_activity is fresh.
+        add_sample(
+            &mut scan,
+            "NSE_EQ|SILENT",
+            "1000.00",
+            "998.00",
+            9_000_000.0,
+            now - 90_000,
+        );
+        scan.samples.get_mut("NSE_EQ|SILENT").unwrap().scan_activity = Some(now);
+        scan.samples.get_mut("NSE_EQ|SILENT").unwrap().fresh_for_ms = Some(120_000);
+
+        for key in ["NSE_EQ|CRASH", "NSE_EQ|PULLBACK"] {
+            let s = scan.samples.get_mut(key).unwrap();
+            s.avg_daily_volume = Some(5_000_000.0);
+            s.avg_daily_volume_sessions = Some(20);
+        }
+
+        let screen = Screen::parse(&json!({
+            "promotion": {
+                "order": "pullback",
+                "min_move_bps": 10,
+                "max_move_bps": 120,
+                "min_range_position_bps": 4500,
+                "max_volatility_bps": 100,
+                "min_price": 100,
+                "max_price": 5000
+            }
+        }))
+        .unwrap();
+
+        let mut selection = Selection::default();
+        selection.refresh(
+            &scan,
+            now,
+            screen.as_ref(),
+            &BTreeSet::new(),
+            std::iter::empty(),
+            2,
+        );
+        // Only PULLBACK qualifies; CRASH fails min_range_position and SILENT fails per-key recency.
+        let nominees: Vec<_> = selection.nominees().collect();
+        assert_eq!(nominees, vec!["NSE_EQ|PULLBACK"]);
+
+        // Advance past STALE_RESIDENCY_MS (4s) without any executable quote for PULLBACK.
+        // Resident loses residency protection and is evicted when it no longer qualifies.
+        let later = now + STALE_RESIDENCY_MS + 500;
+        scan.observe_price(
+            later,
+            "NSE_EQ|PULLBACK",
+            Price::parse("1003.00").unwrap(),
+            later,
+            later,
+            2_000,
+            None,
+        )
+        .unwrap();
+        selection.refresh(
+            &scan,
+            later,
+            screen.as_ref(),
+            &BTreeSet::new(),
+            std::iter::empty(),
+            2,
+        );
+        assert!(selection.nominees().next().is_none());
     }
 }

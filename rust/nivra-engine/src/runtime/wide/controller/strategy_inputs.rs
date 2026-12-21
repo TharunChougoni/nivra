@@ -11,6 +11,7 @@ pub(super) struct Inputs {
     selected_for: Option<String>,
     refreshed_at: Option<i64>,
     pinned: BTreeSet<String>,
+    last_notify_chain: Vec<String>,
     pushed: BTreeMap<String, (i64, i64)>,
     rest: BTreeMap<String, (i64, i64)>,
 }
@@ -66,7 +67,11 @@ impl Inputs {
     }
 
     fn covered(&self, scan: &Scanner, key: &str, now: i64, full: bool) -> bool {
-        Self::matches(if full { &self.pushed } else { &self.rest }, scan, key, now)
+        if full {
+            Self::matches(&self.pushed, scan, key, now) || Self::matches(&self.rest, scan, key, now)
+        } else {
+            Self::matches(&self.rest, scan, key, now)
+        }
     }
 
     pub(super) fn next_refresh(&self, now: i64) -> i64 {
@@ -96,7 +101,7 @@ impl Inputs {
         let covered = self
             .selection
             .nominees()
-            .filter(|key| full && Self::matches(&self.pushed, scan, key, now))
+            .filter(|key| self.covered(scan, key, now, full))
             .count();
         let fresh_prospects = self
             .selection
@@ -170,9 +175,15 @@ impl Controller {
         &mut self,
         now: i64,
         ranked: bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let inputs = &mut self.strategy_inputs;
         let runs_options = self.runs.contains_key(&SleeveId::Options);
+        let notify_chain = if runs_options {
+            option_inputs::strategy_keys(&self.p, &self.index_context, &self.config)
+        } else {
+            Vec::new()
+        };
+        let chain_shifted = inputs.last_notify_chain != notify_chain;
         let run = self.runs.get_mut(&SleeveId::CashIntraday);
         let id = run.as_ref().and_then(|run| run.desired_id());
         let switched = inputs.selected_for.as_deref() != id;
@@ -190,8 +201,12 @@ impl Controller {
                 .count();
         let held_changed = inputs.pinned.len() != pinned_count
             || pinned_keys().any(|key| !inputs.pinned.contains(key));
-        if !switched && !held_changed && !inputs.refresh_due(now, id.is_some(), ranked) {
-            return Ok(());
+        if !switched
+            && !held_changed
+            && !chain_shifted
+            && !inputs.refresh_due(now, id.is_some(), ranked)
+        {
+            return Ok(false);
         }
         if switched {
             inputs.selected_for = id.map(str::to_owned);
@@ -200,6 +215,7 @@ impl Controller {
         if held_changed {
             inputs.pinned = pinned_keys().cloned().collect();
         }
+        inputs.last_notify_chain = notify_chain.clone();
         let slots = self
             .feed_worker
             .as_ref()
@@ -219,6 +235,9 @@ impl Controller {
         inputs
             .pushed
             .retain(|key, _| inputs.pinned.contains(key) || selected.contains(key));
+        inputs
+            .rest
+            .retain(|key, _| inputs.pinned.contains(key) || selected.contains(key));
         let streaming = self.feed_full_live;
         if let Some(worker) = &self.feed_worker {
             let held = super::held_and_swing_instruments(
@@ -233,11 +252,7 @@ impl Controller {
                 ranked: selected.to_vec(),
                 tape: self.tape.watched().cloned().collect(),
                 notify_strategy: id.is_some(),
-                notify_chain: if runs_options {
-                    option_inputs::strategy_keys(&self.p, &self.index_context, &self.config)
-                } else {
-                    Vec::new()
-                },
+                notify_chain,
             })?;
         }
         if let Some(run) = run
@@ -248,7 +263,7 @@ impl Controller {
         {
             run.request_observation();
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Stage the pushed receipts the feed accepted, in one durable spool
@@ -287,7 +302,8 @@ impl Controller {
             self.last_protection_read = 0;
             self.tape_gap(millis(), "held_depth_queue_full", updates.held_dropped)?;
         }
-        let mut changed = false;
+        let mut cash_changed = false;
+        let mut options_changed = false;
         if !updates.held.is_empty() {
             let before = Durable::of(&self.p);
             let mut newest_held = None;
@@ -320,7 +336,14 @@ impl Controller {
                 else {
                     continue;
                 };
-                changed |= quote.bid_units > 0 && quote.ask_units > 0;
+                let touch_live = quote.bid_units > 0 && quote.ask_units > 0;
+                if let Some(position) = self.p.positions.get(&key) {
+                    match position.sleeve {
+                        SleeveId::CashIntraday => cash_changed |= touch_live,
+                        SleeveId::Options => options_changed |= touch_live,
+                        SleeveId::CashSwing => {}
+                    }
+                }
                 if !self.p.positions.contains_key(&key) {
                     if let Some(quote) = sample.executable.as_mut() {
                         self.p.restore_quote_depth(&key, quote);
@@ -371,7 +394,7 @@ impl Controller {
                 &settings,
                 now,
             )?;
-            changed |= accepted;
+            cash_changed |= accepted;
             if accepted
                 && let Some(quote) = self
                     .scan
@@ -382,7 +405,10 @@ impl Controller {
                 self.p.restore_quote_depth(&key, quote);
             }
         }
-        if changed && let Some(run) = self.runs.get_mut(&SleeveId::CashIntraday) {
+        if cash_changed && let Some(run) = self.runs.get_mut(&SleeveId::CashIntraday) {
+            run.request_observation();
+        }
+        if options_changed && let Some(run) = self.runs.get_mut(&SleeveId::Options) {
             run.request_observation();
         }
         self.commit_pushed_chain(updates.chain)

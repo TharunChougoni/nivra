@@ -74,11 +74,9 @@ impl Controller {
                 at = Some(at.map_or(deadline, |a: i64| a.min(deadline)));
             }
         };
-        include(
-            !self.p.positions.is_empty() && !self.quote_reads.pending(ReadKind::Held),
-            self.last_protection_read,
-            HELD_POLL_MS,
-        );
+        if let Some(at) = self.next_protection_deadline(now) {
+            include(true, at, 0);
+        }
         if !self.p.halted && self.universe.is_some() {
             include(
                 !self.quote_reads.pending(ReadKind::Scanner {
@@ -88,13 +86,19 @@ impl Controller {
                 self.scan_interval(),
             );
             let option_poll_ms = if self.feed_full_live {
-                OPTION_CHAIN_SILENT_POLL_MS
+                if self.near_atm_option_stale(now) {
+                    OPTION_CHAIN_POLL_MS
+                } else {
+                    OPTION_CHAIN_SILENT_POLL_MS
+                }
             } else {
                 OPTION_CHAIN_POLL_MS
             };
             include(
                 !self.option_instruments.is_empty()
-                    && (!self.feed_full_live || !self.feed_chain_silent.is_empty())
+                    && (!self.feed_full_live
+                        || !self.feed_chain_silent.is_empty()
+                        || self.near_atm_option_stale(now))
                     && !self.quote_reads.pending(ReadKind::Options),
                 self.last_option_read,
                 option_poll_ms,
@@ -108,7 +112,7 @@ impl Controller {
                     include(true, at, 0);
                 }
                 include(
-                    !self.quote_reads.pending(ReadKind::Depth) && self.depth_rest_wanted(),
+                    !self.quote_reads.pending(ReadKind::Depth) && self.depth_rest_wanted(now),
                     self.last_depth,
                     settings.depth_poll_ms,
                 );
@@ -245,12 +249,14 @@ impl Controller {
         let promotion_due = self.strategy_promotion_at(now).is_some_and(|at| now >= at);
         let mut feed_fallback = self.feed_health["fallback"] != false;
         let due_retry = self.feed_retry_deadline().filter(|&at| at <= now);
+        let mut slow_work = false;
         if maintenance
             || rank_due
             || promotion_due
             || due_retry.is_some()
             || events.contains(ControllerEvent::FeedState)
         {
+            slow_work = true;
             if let Some(at) = due_retry {
                 self.checked_feed_retry = at;
             }
@@ -264,6 +270,7 @@ impl Controller {
         if now - self.last_scan >= self.scan_interval()
             && m < self.config.execution.session_end_minute
         {
+            slow_work = true;
             self.scan_batch(
                 &u,
                 now,
@@ -272,23 +279,27 @@ impl Controller {
                 feed_settings.is_some() && !feed_fallback,
             )?;
         }
-        self.option_depth_read(now)?;
+        slow_work |= self.option_depth_read(now)?;
         let mut ranked = false;
         if rank_due {
+            slow_work = true;
             ranked = self.request_rank(&u, now)?;
             self.last_rank = now;
         }
         // The worker's rank lands on whichever pass follows it, usually the
         // one its `Rank` event starts.
         if let Some(result) = self.rank_worker.take() {
+            slow_work = true;
             ranked |= self.apply_rank(result, now)?;
         }
-        self.reconcile_strategy_inputs(now, ranked)?;
+        slow_work |= self.reconcile_strategy_inputs(now, ranked)?;
         // Frames pushed during the slow phases are committed now, after
-        // protection, not on the next pass.
-        self.fast_trade(millis(), &Events::default())?;
+        // protection, not on the next pass. Skip when no slow work ran.
+        if slow_work {
+            self.fast_trade(millis(), &Events::default())?;
+        }
         if let Some(settings) = feed_settings.as_ref()
-            && self.depth_rest_wanted()
+            && self.depth_rest_wanted(now)
             && now - self.last_depth >= settings.depth_poll_ms
             && !self.quote_reads.pending(ReadKind::Depth)
         {
@@ -346,7 +357,7 @@ impl Controller {
                 self.feed_health = snapshot.health;
                 self.feed_full_live = snapshot.full_live;
                 self.feed_carried = snapshot.carried;
-                let depth = self.depth_health(settings);
+                let depth = self.depth_health(settings, snapshot.now);
                 self.feed_health["depth"] = depth;
                 self.feed_chain_silent = snapshot.chain_silent.clone();
                 feed_fallback = snapshot.fallback;
@@ -453,53 +464,61 @@ impl Controller {
         Ok(())
     }
 
-    fn protection_read(&mut self, now: i64) -> Result<()> {
-        if now - self.last_protection_read >= HELD_POLL_MS
-            && !self.p.positions.is_empty()
-            && !self.quote_reads.pending(ReadKind::Held)
-        {
-            // A holding that received a pushed quote recently is already
-            // protected by `commit_pushed_depth`; a REST read would only spend
-            // the shared read quota. Once a quiet holding's pushed quote or
-            // recorded mark ages past `HELD_REFRESH_LEAD_MS` (before the 2 s
-            // financial ceiling), proactively refresh it over REST so quiet
-            // holdings do not block new sleeve entries. An option expiring
-            // today always keeps the read: only the held read may flatten it.
-            let session = self.p.options.as_ref().map_or_else(
-                || nivra_core::time::ExchangeDate::from_date(self.config.session).ok(),
-                |catalog| Some(catalog.session),
-            );
-            let expiring = |key: &str| {
-                session.is_some_and(|session| {
-                    self.p
-                        .option_contract(key)
-                        .is_some_and(|contract| contract.expiry <= session)
-                })
-            };
-            let any_due = self.p.positions.values().any(|p| {
-                expiring(&p.instrument.key)
-                    || now.saturating_sub(p.marked_at) >= HELD_REFRESH_LEAD_MS
-                    || crate::runtime::strategy::selection::executable(
-                        &self.scan,
-                        &p.instrument.key,
-                        now,
-                    )
-                    .is_none_or(|q| now.saturating_sub(q.receipt) >= HELD_REFRESH_LEAD_MS)
-            });
-            if any_due {
-                // One batched REST quote read covers up to 500 keys at the same
-                // quota cost as a single key, so refresh every open holding
-                // together to prevent staggered positions from crossing 2 s
-                // while `last_protection_read` is on cooldown.
-                let held: Vec<_> = self
-                    .p
-                    .positions
-                    .values()
-                    .map(|p| p.instrument.clone())
-                    .collect();
-                self.quote_reads.request(ReadKind::Held, held)?;
-                self.last_protection_read = now;
+    /// Next timestamp at which a batched held-position REST refresh is due.
+    /// Shared by `trade_wait` and `protection_read` so streaming holdings with
+    /// fresh quotes sleep until the earliest holding approaches
+    /// `HELD_REFRESH_LEAD_MS` instead of spinning at `Duration::ZERO`.
+    pub(super) fn next_protection_deadline(&self, now: i64) -> Option<i64> {
+        if self.p.positions.is_empty() || self.quote_reads.pending(ReadKind::Held) {
+            return None;
+        }
+        let cooldown_end = self.last_protection_read.saturating_add(HELD_POLL_MS);
+        let session = self.p.options.as_ref().map_or_else(
+            || nivra_core::time::ExchangeDate::from_date(self.config.session).ok(),
+            |catalog| Some(catalog.session),
+        );
+        let expiring = |key: &str| {
+            session.is_some_and(|session| {
+                self.p
+                    .option_contract(key)
+                    .is_some_and(|contract| contract.expiry <= session)
+            })
+        };
+        let mut earliest_due = i64::MAX;
+        for position in self.p.positions.values() {
+            if expiring(&position.instrument.key) {
+                earliest_due = now;
+                break;
             }
+            let due_from_quote = crate::runtime::strategy::selection::executable(
+                &self.scan,
+                &position.instrument.key,
+                now,
+            )
+            .map(|q| q.oldest_clock());
+            earliest_due =
+                earliest_due.min(holding_refresh_due(now, position.marked_at, due_from_quote));
+        }
+        Some(cooldown_end.max(earliest_due))
+    }
+
+    fn protection_read(&mut self, now: i64) -> Result<()> {
+        if self
+            .next_protection_deadline(now)
+            .is_some_and(|at| now >= at)
+        {
+            // One batched REST quote read covers up to 500 keys at the same
+            // quota cost as a single key, so refresh every open holding
+            // together to prevent staggered positions from crossing 2 s
+            // while `last_protection_read` is on cooldown.
+            let held: Vec<_> = self
+                .p
+                .positions
+                .values()
+                .map(|p| p.instrument.clone())
+                .collect();
+            self.quote_reads.request(ReadKind::Held, held)?;
+            self.last_protection_read = now;
         }
         Ok(())
     }
@@ -540,31 +559,67 @@ impl Controller {
         )
     }
 
-    /// The REST chain read. While socket B streams the chain this covers only
-    /// the strikes it has not touched inside the executable bound, so one
-    /// silent strike is read on its own instead of the whole chain going REST.
-    fn option_depth_read(&mut self, now: i64) -> Result<()> {
+    /// True when any near-ATM option contract that the options strategy
+    /// evaluates lacks a fresh executable quote inside `HELD_REFRESH_LEAD_MS`.
+    fn near_atm_option_stale(&self, now: i64) -> bool {
+        if !self.runs.contains_key(&SleeveId::Options) || self.option_instruments.is_empty() {
+            return false;
+        }
+        let near = option_inputs::strategy_keys(&self.p, &self.index_context, &self.config);
+        near.iter().any(|key| {
+            crate::runtime::strategy::selection::executable(&self.scan, key, now)
+                .is_none_or(|q| now.saturating_sub(q.oldest_clock()) >= HELD_REFRESH_LEAD_MS)
+        })
+    }
+
+    /// The REST chain read. While socket B streams the chain this covers
+    /// silent strikes on the slow cadence and prioritizes stale near-ATM
+    /// strikes on the faster 5 s cadence so quiet option strikes stay fresh.
+    fn option_depth_read(&mut self, now: i64) -> Result<bool> {
+        if self.option_instruments.is_empty() || self.quote_reads.pending(ReadKind::Options) {
+            return Ok(false);
+        }
+        let near_stale = self.feed_full_live && self.near_atm_option_stale(now);
+        let poll_ms = if !self.feed_full_live || near_stale {
+            OPTION_CHAIN_POLL_MS
+        } else {
+            OPTION_CHAIN_SILENT_POLL_MS
+        };
+        if now - self.last_option_read < poll_ms {
+            return Ok(false);
+        }
+        let near_keys: BTreeSet<String> = if near_stale {
+            option_inputs::strategy_keys(&self.p, &self.index_context, &self.config)
+                .into_iter()
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         let keys = self
             .option_instruments
             .iter()
             .filter(|instrument| {
-                !self.feed_full_live || self.feed_chain_silent.contains(&instrument.key)
+                !self.feed_full_live
+                    || self.feed_chain_silent.contains(&instrument.key)
+                    || (near_stale
+                        && near_keys.contains(&instrument.key)
+                        && crate::runtime::strategy::selection::executable(
+                            &self.scan,
+                            &instrument.key,
+                            now,
+                        )
+                        .is_none_or(|q| {
+                            now.saturating_sub(q.oldest_clock()) >= HELD_REFRESH_LEAD_MS
+                        }))
             })
             .cloned()
             .collect::<Vec<_>>();
-        let poll_ms = if self.feed_full_live {
-            OPTION_CHAIN_SILENT_POLL_MS
-        } else {
-            OPTION_CHAIN_POLL_MS
-        };
-        if !keys.is_empty()
-            && now - self.last_option_read >= poll_ms
-            && !self.quote_reads.pending(ReadKind::Options)
-        {
-            self.quote_reads.request(ReadKind::Options, keys)?;
-            self.last_option_read = now;
+        if keys.is_empty() {
+            return Ok(false);
         }
-        Ok(())
+        self.quote_reads.request(ReadKind::Options, keys)?;
+        self.last_option_read = now;
+        Ok(true)
     }
 
     /// Archive the pushed chain on the REST poll's cadence, one row per
@@ -714,7 +769,7 @@ impl Controller {
     /// unstreamed tail — a key over the socket's budget, or every key while
     /// the socket is down or not configured.
     fn depth_read(&mut self, now: i64, settings: &market_feed::Settings) -> Result<()> {
-        let (keys, dropped) = self.rest_depth_keys(settings);
+        let (keys, dropped) = self.rest_depth_keys(settings, now);
         let shortlist = keys
             .iter()
             .filter_map(|key| {
@@ -732,12 +787,23 @@ impl Controller {
         Ok(())
     }
 
+    /// True when a carried shortlist key currently has a fresh executable quote
+    /// from the Full socket (within `HELD_REFRESH_LEAD_MS`). Quiet carried keys
+    /// fall through to the bounded batched REST depth poll so stale websocket
+    /// quotes never starve active intraday prospects.
+    fn carried_fresh(&self, key: &str, now: i64) -> bool {
+        self.feed_carried.contains(key)
+            && crate::runtime::strategy::selection::executable(&self.scan, key, now)
+                .is_some_and(|q| now.saturating_sub(q.oldest_clock()) < HELD_REFRESH_LEAD_MS)
+    }
+
     /// The keys one REST depth read covers: the shortlist first, then the
-    /// research tape's watched names, minus every name the book holds or the
-    /// live socket carries.
+    /// research tape's watched names, minus held names and carried names that
+    /// already have fresh pushed depth.
     pub(in crate::runtime::wide) fn rest_depth_keys(
         &self,
         settings: &market_feed::Settings,
+        now: i64,
     ) -> (Vec<&str>, usize) {
         let held_keys = self
             .p
@@ -752,6 +818,12 @@ impl Controller {
             .map(String::as_str)
             .filter(|key| !held_keys.contains(key))
             .collect::<Vec<_>>();
+        let fresh_carried: BTreeSet<String> = self
+            .feed_carried
+            .iter()
+            .filter(|key| !shortlist_keys.contains(&key.as_str()) || self.carried_fresh(key, now))
+            .cloned()
+            .collect();
         // The tape shares this read: one request whatever its key count, so
         // only the batch and request key limits bound it, never the shortlist.
         let cap = settings
@@ -759,17 +831,20 @@ impl Controller {
             .min(self.config.quote_keys.max_keys)
             .max(shortlist_keys.len());
         self.tape
-            .batch(&shortlist_keys, &held_keys, &self.feed_carried, cap)
+            .batch(&shortlist_keys, &held_keys, &fresh_carried, cap)
     }
 
-    /// True when some key still needs the REST depth read. A key the live
-    /// socket carries reads its depth from the pushed frame.
-    pub(in crate::runtime::wide) fn depth_rest_wanted(&self) -> bool {
-        let uncovered =
+    /// True when some key still needs the REST depth read: either not carried
+    /// by the live socket, or a carried shortlist key whose pushed quote aged
+    /// past `HELD_REFRESH_LEAD_MS`.
+    pub(in crate::runtime::wide) fn depth_rest_wanted(&self, now: i64) -> bool {
+        let uncarried =
             |key: &String| !self.p.positions.contains_key(key) && !self.feed_carried.contains(key);
-        self.pending_swing_keys.iter().any(uncovered)
-            || self.strategy_inputs.selection().iter().any(uncovered)
-            || self.tape.watched().any(uncovered)
+        let shortlist_stale =
+            |key: &String| !self.p.positions.contains_key(key) && !self.carried_fresh(key, now);
+        self.pending_swing_keys.iter().any(uncarried)
+            || self.strategy_inputs.selection().iter().any(shortlist_stale)
+            || self.tape.watched().any(uncarried)
     }
 
     /// Where executable depth comes from now, and how much of it the REST poll
@@ -779,8 +854,9 @@ impl Controller {
     pub(in crate::runtime::wide) fn depth_health(
         &self,
         settings: &market_feed::Settings,
+        now: i64,
     ) -> serde_json::Value {
-        let (keys, dropped) = self.rest_depth_keys(settings);
+        let (keys, dropped) = self.rest_depth_keys(settings, now);
         let rest = keys.len();
         let reason = if !settings.full_depth() {
             Some("depth_mode_rest")
@@ -816,5 +892,37 @@ impl Controller {
     pub(super) fn tape_gap(&mut self, now: i64, reason: &str, dropped: usize) -> Result<()> {
         let body = serde_json::json!({"reason":reason,"watched":self.tape.len(),"dropped":dropped});
         self.persist_book(now, None, Some(&body.to_string()), QUOTE_TAPE_GAP_EVENT)
+    }
+}
+
+fn holding_refresh_due(now: i64, marked_at: i64, quote_oldest: Option<i64>) -> i64 {
+    let due_from_mark = marked_at.saturating_add(HELD_REFRESH_LEAD_MS);
+    let due_from_quote = quote_oldest.map_or(now, |at| at.saturating_add(HELD_REFRESH_LEAD_MS));
+    due_from_mark.min(due_from_quote)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_holding_deadline_waits_for_lead_time_instead_of_spinning() {
+        let now = 1_797_830_000_000_i64;
+        // Stale last_protection_read (cooldown already expired), but the
+        // holding received a fresh WS quote 100 ms ago.
+        let last_protection_read = now - 60_000;
+        let cooldown_end = last_protection_read.saturating_add(HELD_POLL_MS);
+        let due = holding_refresh_due(now, now - 100, Some(now - 100));
+        let deadline = cooldown_end.max(due);
+        assert_eq!(deadline, now + HELD_REFRESH_LEAD_MS - 100);
+        assert!(deadline > now, "fresh holdings must never spin trade_wait");
+
+        // Once the quote ages past HELD_REFRESH_LEAD_MS, deadline becomes due.
+        let stale_due = holding_refresh_due(
+            now,
+            now - HELD_REFRESH_LEAD_MS,
+            Some(now - HELD_REFRESH_LEAD_MS),
+        );
+        assert!(cooldown_end.max(stale_due) <= now);
     }
 }
