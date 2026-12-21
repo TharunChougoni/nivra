@@ -1,6 +1,5 @@
 1	decide	rust/nivra-engine/src/runtime/wide/shutdown.rs
 3	decide	rust/nivra-tools/src/retired.rs
-2	decision_lane	docs/DIRECTION.md
 6	decision_lane	rust/nivra-tools/src/retired.rs
 2	desk_pacing	rust/nivra-engine/src/runtime/e2e_tests/book_and_rollover.rs
 3	desk_pacing	rust/nivra-tools/src/retired.rs

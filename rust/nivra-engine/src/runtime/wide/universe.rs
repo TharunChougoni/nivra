@@ -32,11 +32,17 @@ impl Universe {
                     "symbol":instrument.symbol,
                     "segment":"NSE_EQ",
                     "series":instrument.series,
+                    "kind":"cash",
+                    "lot_size":"1",
                     "tick":instrument.tick.amount().to_string(),
-                    "tick_unit":"INR"
+                    "tick_unit":"INR",
+                    "cash_execution_verified":true,
+                    "display_only":true
                 })
             })
             .collect::<Vec<_>>();
+        let rejected_rows: usize = self.exclusions.values().sum();
+        let rows_seen = items.len().saturating_add(rejected_rows);
         let authority = self.authority.as_ref().map(|master| {
             serde_json::json!({
                 "session":master.session(),
@@ -56,6 +62,12 @@ impl Universe {
             "file_date":self.file_date,
             "session":self.session,
             "received_at_ms":self.received_ms,
+            "coverage_kind":"verified_cash_universe",
+            "rows_seen":rows_seen,
+            "rejected_rows":rejected_rows,
+            "segments":{"NSE_EQ":items.len()},
+            "kinds":{"cash":items.len()},
+            "display_only":true,
             "source_hashes":{
                 "nse_cm_security_sha256":self.security_sha256,
                 "upstox_nse_bod_sha256":self.broker_sha256,

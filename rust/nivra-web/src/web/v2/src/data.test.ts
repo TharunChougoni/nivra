@@ -258,6 +258,13 @@ test("retired model and run routes land on the pi lanes; unknown routes stay mis
   });
   assert.deepEqual(route("#/instruments/%E0%A4%A"), { name: "missing" });
   assert.deepEqual(route("#/instruments"), { name: "instruments" });
+  assert.deepEqual(route("#/charts/NSE_EQ%7CINE002A01018/RELIANCE"), {
+    name: "charts",
+    instrument: "NSE_EQ|INE002A01018",
+    symbol: "RELIANCE",
+  });
+  assert.deepEqual(route("#/charts/%E0%A4%A"), { name: "missing" });
+  assert.deepEqual(route("#/charts"), { name: "charts" });
   assert.deepEqual(route("#/now"), { name: "missing" });
   assert.deepEqual(route("#/chat"), { name: "missing" });
 });

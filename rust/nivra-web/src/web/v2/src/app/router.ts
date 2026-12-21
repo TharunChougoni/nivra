@@ -20,6 +20,9 @@ export const laneHref = (lane: string, turn?: string) =>
 /** One catalog instrument, opened on the Instruments page. */
 export const instrumentHref = (key: string, symbol?: string | null) =>
   `#/instruments/${encodeURIComponent(key)}${symbol ? `/${encodeURIComponent(symbol)}` : ""}`;
+/** One instrument focused in the main candlestick chart on the Charts page. */
+export const chartHref = (key: string, symbol?: string | null) =>
+  `#/charts/${encodeURIComponent(key)}${symbol ? `/${encodeURIComponent(symbol)}` : ""}`;
 export function navigate(win: Window, name: RouteName) {
   win.location.hash = `/${name}`;
 }

@@ -944,3 +944,33 @@ test("the lazy chart wall renders the configured index candles", async () => {
   fireEvent.click(screen.getByRole("button", { name: "1Y" }));
   await screen.findByRole("img", { name: "Nifty 50" });
 });
+
+test("charts focus a deep-linked symbol and instruments auto-select with verified cash", async () => {
+  await mountWorkspace({
+    hash: "#/charts/NSE_EQ%7CINE002A01018/RELIANCE",
+    patch: {
+      summary: (b) => ({
+        ...b,
+        chart_indices: { nifty: "NSE_INDEX|Nifty 50", indices: [] },
+      }),
+      series: (b) =>
+        b.kind === "account-equity"
+          ? b
+          : {
+              ...b,
+              unavailable: false,
+              points: [
+                { at: 1761729300000, open: 2800, high: 2840, low: 2790, close: 2830 },
+              ],
+            },
+    },
+  });
+  const plots = await screen.findAllByRole("img", { name: "RELIANCE" });
+  assert.ok(plots.length >= 1);
+  assert.ok(screen.getByRole("link", { name: /Contract/ }));
+
+  await page("#/instruments", "Instruments");
+  await waitFor(() => assert.match(text(), /Open in Charts/));
+  assert.match(text(), /Active today/);
+  assert.match(text(), /Options & futures/);
+});

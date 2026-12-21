@@ -1,50 +1,37 @@
 # Research tool examples
 
-Use `evaluate` during autonomous goal turns. The ordinary research lane can
-also run diagnostic `backtest` jobs when configured. Use only the tools
-offered on the current turn. Diagnostic scores cannot promote a strategy.
-Every call takes one JSON object. Use only the fields listed for the tool. `params` is
-always a **JSON object**, never a string and never a file path. A strategy
-with no parameters uses `{}`.
+Use `evaluate` during autonomous goal turns.
+Use diagnostic `backtest` jobs only when enabled on the current turn.
+Diagnostic scores never promote a strategy.
 
-The examples below use the shipped baselines and the parameter objects from
-their `strategies/<name>.params.json` files. A params file may wrap the object
-under `"params"` (and add `"abi"`, `"unit"`, `"version"` or `"sleeve"`); pass
-only the inner object to a tool. For a strategy you wrote, pass the object
-from `strategies/<name>/draft.json`.
+Pass one JSON object per tool call.
+Always pass `params` as a JSON object, never as a string or file path.
+Use `{}` when a strategy takes no parameters.
+
+The examples below copy exact `params` objects from `strategies/<name>.params.json`.
+A params file wraps parameters under `"params"`; pass only that inner object to tools.
 
 ## Evaluate a candidate
 
-`evaluate` runs one strategy on its arena's Explore tier and returns the
-daily summary, yearly net, worst drawdown, spread scenarios,
-the deflated Sharpe gate, the correlation family, trial counts and whether a
-validation look may be requested.
+`evaluate` runs one strategy on the active arena's Explore tier.
+It returns daily summaries, yearly net, worst drawdown, spread scenarios, deflated Sharpe gate, correlation family, trial counts, and validation eligibility.
 
-Contract:
+Required fields:
 
-- `arena`: one of `cash_swing`, `cash_intraday`, `options:open`,
-  `options:midday`, `options:afternoon`
-- `source_path`: `strategies/<name>/draft.luau`, `scratch/<name>.luau` or a
-  shipped baseline `reference/strategies/<name>.luau`
-- `params`: strategy parameter object
-- `parent_candidate`: `null` for a baseline, or a positive candidate id from
-  the same arena
+- `arena`: `cash_swing`, `cash_intraday`, `options:open`, `options:midday`, or `options:afternoon`.
+- `source_path`: `strategies/<name>/draft.luau`, `scratch/<name>.luau`, or `reference/strategies/<name>.luau`.
+- `params`: strategy parameter object.
+- `parent_candidate`: `null` for a baseline, or a positive candidate ID from the same arena.
 
-The same source, params and parent on the same partition and evaluator return the
-earlier result with `"repeat": true`. A new candidate spends one Explore trial
-and one unit of the arena quota for the logical research night. A behavioral
-duplicate returns the earlier score and restores the arena quota. It still
-uses a night variant reservation.
-
-Use `parent_comparison` to compare the child's trades, drawdown and net with
-the parent. The parent must have a scored Explore result on the active
-partition and evaluator. For `research_parent_unavailable`, evaluate that
-baseline first. For `research_parent_mismatch`, recover the original parent
-from `research_history`. The host rejects both before reserving a trial.
+A repeat of the same source, params, and parent on the active partition returns the cached result with `"repeat": true`.
+A behavioral duplicate returns the earlier score and restores the arena quota.
+Use `parent_comparison` to compare a child against its parent.
+For `research_parent_unavailable`, evaluate the baseline first.
+For `research_parent_mismatch`, read the original parent ID from `research_history`.
 
 ### Options baseline
 
-The shipped `nifty_open_trend_drive` parameters:
+Shipped `nifty_open_trend_drive` parameters:
 
 ```json
 {
@@ -68,9 +55,7 @@ The shipped `nifty_open_trend_drive` parameters:
 }
 ```
 
-In this hypothetical child, copy candidate 17 into a new folder and implement
-a spread check in the Luau before adding `max_spread_bps`. A new parameter
-alone has no effect when the code never reads it.
+For a child candidate, copy candidate `17` into a new folder and add the spread check in Luau before adding `max_spread_bps`:
 
 ```json
 {
@@ -120,8 +105,7 @@ alone has no effect when the code never reads it.
 
 ### Cash intraday (`cash_intraday`)
 
-`intraday_open_breakout` runs `strategy_actions_luau_v1` on the
-`minute_replay` Explore proxy:
+`intraday_open_breakout` runs `strategy_actions_luau_v1` on the `minute_replay` Explore proxy:
 
 ```json
 {
@@ -161,27 +145,24 @@ alone has no effect when the code never reads it.
 }
 ```
 
-`params` must be an object. The host returns `research_params_invalid` for a
-string, array or `null`.
+A non-object `params` value returns `research_params_invalid`.
 
 ## Read and record evidence
 
 ### `goal_status`
 
-Pass an empty object.
+Pass an empty object:
 
 ```json
 {}
 ```
 
-Returns tonight's quota left by arena, Explore peaks, recent Explore results,
-closed families, forward tests and remaining budget. Use `peak_candidate`
-and `tonight_peak_candidate` as IDs for `research_history`. Both refer to
-passing Explore results on the active partition and evaluator.
+Returns arena quotas, Explore peaks, recent Explore results, closed families, forward tests, and remaining budget.
+Pass `peak_candidate` or `tonight_peak_candidate` to `research_history`.
 
 ### `research_history`
 
-Read findings and events, optionally filtered by arena, family or candidate:
+Read findings and events with optional filters. Supply all five keys; use `null` to omit a filter:
 
 ```json
 {
@@ -193,13 +174,11 @@ Read findings and events, optionally filtered by arena, family or candidate:
 }
 ```
 
-Supply all five keys and use `null` to omit a filter. With
-`candidate_id`, the answer also includes the frozen candidate: its source path
-and digest, parent, params object and latest scored Explore result.
+When `candidate_id` is set, the response includes the frozen candidate source path, digest, parent, params, and latest Explore score.
 
 ### `shadow_status`
 
-Read forward tests. Pass a strategy id prefix or `null` for all:
+Read forward tests. Pass a strategy ID prefix or `null` for all:
 
 ```json
 {"strategy_id": null}
@@ -207,7 +186,7 @@ Read forward tests. Pass a strategy id prefix or `null` for all:
 
 ### `finding_record`
 
-Record one immutable finding for a candidate or a general observation:
+Record one immutable finding (`kind`: `positive`, `negative`, `inconclusive`, or `procedure`):
 
 ```json
 {
@@ -220,36 +199,27 @@ Record one immutable finding for a candidate or a general observation:
 }
 ```
 
-`kind` is one of `positive`, `negative`, `inconclusive`, `procedure`.
-
 ### `request_validation`
 
-Check `can_request_validation` first. If false, read `validation_blocked`.
-For example, the family may have reached its limit since a cached pass.
-The request checks again at reservation time. A queued look already counts.
-Use the candidate ID of a clean Explore pass.
+Check `can_request_validation` first. Read `validation_blocked` when it is `false`.
+Submit a clean Explore pass candidate ID:
 
 ```json
 {"candidate_id": 17}
 ```
 
-The answer is `{"passed": true|false|null, "reason": "..."}`. Refusals
-before a reservation cost no look.
+Returns `{"passed": true|false|null, "reason": "..."}`. Refusals before reservation spend no look.
 
 ## Diagnostic backtests
 
-`backtest` runs a strategy outside the arena protocol and returns a task id.
-Both `backtest` and `evaluate` take `params` as a JSON object. The host hashes
-it in canonical JSON, so key order does not change the strategy id or the
-promotion identity.
+`backtest` runs outside the five-arena protocol and returns a task ID.
+Both `backtest` and `evaluate` hash `params` as canonical JSON.
 
 ### Quote-tape replay
 
-The schema requires every field, so pass `null` for unused optional fields.
-Quote replay uses the cash intraday sleeve. This example uses
-`intraday_open_breakout`. Replace both selection timestamps with the exact
-`recent_archive` window from the current brief. Use an earlier training
-window. If a requested range intersects sealed data, stop and use Explore.
+Supply every field and pass `null` for unused optional fields.
+Replace `CURRENT_SOURCE_TEXT` with the full Luau source.
+Use the `recent_archive` selection timestamps from the current brief.
 
 ```json
 {
@@ -298,8 +268,7 @@ window. If a requested range intersects sealed data, stop and use Explore.
 }
 ```
 
-Replace `CURRENT_SOURCE_TEXT` with the full Luau source; the tool takes the
-source text, not a file path. Read the result with:
+Read the result with the returned task ID and revision:
 
 ```json
 {"task_id": "replay-0123456789abcdef", "revision": 1}
@@ -307,8 +276,8 @@ source text, not a file path. Read the result with:
 
 ### Archived bar backtest
 
-Pass `dataset_id: "archive_bars"` and an inclusive IST window. This example
-uses `donchian_breakout` on daily bars from 2020 through 2024:
+Pass `dataset_id: "archive_bars"` with an inclusive IST window.
+This example runs `donchian_breakout` from 2020 through 2024:
 
 ```json
 {
@@ -343,16 +312,14 @@ uses `donchian_breakout` on daily bars from 2020 through 2024:
 }
 ```
 
-`training_from_ms`/`training_to_ms` cover 2020-01-01 through 2022-12-31 IST
-midnight, and `selection_from_ms`/`selection_to_ms` cover 2023-01-01 through
-2024-12-31 IST midnight.
+`training_from_ms` and `training_to_ms` cover 2020-01-01 through 2022-12-31 IST midnight.
+`selection_from_ms` and `selection_to_ms` cover 2023-01-01 through 2024-12-31 IST midnight.
 
-Poll `backtest_status` or read `backtest_result` with the returned task id and
-revision:
+Poll `backtest_status` or read `backtest_result`:
 
 ```json
 {"task_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "revision": 1}
 ```
 
-Use `backtest_cancel` in the research lane for an archive bar job.
-A quote replay returns `strategy_replay_cancel_unsupported`.
+Use `backtest_cancel` for an archive bar job.
+Quote replay returns `strategy_replay_cancel_unsupported`.

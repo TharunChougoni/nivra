@@ -85,3 +85,52 @@ export function stamp(range: string, to: number, entry?: number) {
     ? istDateString(to)
     : String(to);
 }
+
+export interface WatchItem {
+  key: string;
+  name: string;
+}
+
+export const WATCH_STORAGE_KEY = "nivra-charts-watch";
+export const MAX_WATCH_ITEMS = 12;
+
+export function readWatchlist(win: Window): WatchItem[] {
+  try {
+    const rows: unknown = JSON.parse(
+      win.localStorage.getItem(WATCH_STORAGE_KEY) ?? "[]",
+    );
+    return Array.isArray(rows)
+      ? rows
+          .filter(
+            (r): r is WatchItem =>
+              typeof r?.key === "string" && typeof r?.name === "string",
+          )
+          .slice(0, MAX_WATCH_ITEMS)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeWatchlist(win: Window, rows: WatchItem[]): boolean {
+  try {
+    win.localStorage.setItem(
+      WATCH_STORAGE_KEY,
+      JSON.stringify(rows.slice(0, MAX_WATCH_ITEMS)),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function toggleWatchItem(
+  rows: WatchItem[],
+  item: WatchItem,
+): WatchItem[] {
+  const exists = rows.some((r) => r.key === item.key);
+  if (exists) return rows.filter((r) => r.key !== item.key);
+  return [...rows.filter((r) => r.key !== item.key), item].slice(
+    -MAX_WATCH_ITEMS,
+  );
+}

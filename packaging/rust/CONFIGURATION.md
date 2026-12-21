@@ -633,7 +633,7 @@ paise instead of `double precision`. `nivra archive init` performs that
 conversion once, decompressing and recompressing the affected chunks in the
 same transaction, so budget one rewrite of both tables for the upgrade and run
 it outside market hours. See
-[market data](../docs/MARKET_DATA.md#shared-market-archive).
+[market data](../../docs/MARKET_DATA.md#shared-market-archive).
 
 Optional `market_archive.retention` keys configure how many days each table
 retains before `nivra archive maintenance --apply` may release older chunks or

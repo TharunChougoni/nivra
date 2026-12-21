@@ -1,125 +1,70 @@
-<div align="center">
-
 # Nivra
 
-**Algorithms-first paper trading and autonomous strategy research for Indian markets.**
+Nivra is a paper-only algorithmic trading system for Indian equities and Nifty weekly options.
+It uses model-written Luau strategies that deterministic Rust code validates, executes, and records.
+Nivra places no live orders and activates no live broker trading.
 
-[![CI](https://github.com/TharunChougoni/nivra/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TharunChougoni/nivra/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/TharunChougoni/nivra?color=blue)](https://github.com/TharunChougoni/nivra/releases)
-[![Rust 1.95](https://img.shields.io/badge/rust-1.95-orange)](rust-toolchain.toml)
-[![Paper Only](https://img.shields.io/badge/trading-paper%20only-2ea44f)](docs/DIRECTION.md)
+Read [DIRECTION.md](docs/DIRECTION.md) for the paper-only mandate and design principles.
 
-</div>
+## What Nivra runs
 
-Nivra is an experimental Rust paper-trading engine and research platform for **NSE cash equities/ETFs** and **buy-only Nifty weekly options**. Deterministic Rust owns market feeds, validation, statutory Indian fees, paper fills, and position protection; three focused LLM lanes (**Desk**, **Review**, and **Research**) research, write, backtest, and supervise strategies. Live broker orders are disabled by design.
+- **Three funded capital sleeves:** `cash_swing` (CNC delivery equities), `cash_intraday` (MIS intraday equities), and `options` (buy-only long Nifty weekly options).
+- **Deterministic execution gate:** Rust owns validation, cash accounting, statutory Indian fees, fills, protective exits, and risk latches.
+- **Strict 2-second freshness:** Executable quotes must be at most 2 seconds old (`MAX_FINANCIAL_AGE`) with original receipt timestamps.
+- **Embedded Luau strategies:** Strategies run inside hardened workers with Landlock, seccomp, address-space limits, and no network access.
+- **18 shipped fallback strategies:** Six validated baselines per sleeve live in `strategies/` and are embedded into every binary.
+- **Three pi model lanes:** `desk` selects active strategies, `research` develops and tests candidates, and `review` writes post-close memory.
+- **Five-arena autonomous research loop:** `cash_swing`, `cash_intraday`, `options:open`, `options:midday`, and `options:afternoon` run Explore, Validate, and Forward stages.
+- **Read-only dashboard:** A React `v2` web interface serves live session state, charts, research lineage, and health over authenticated HTTP/SSE.
 
----
+## Repository layout
 
-## Highlights
+| Path | Contents |
+| --- | --- |
+| `rust/` | Eight-crate Cargo workspace (`nivra-core` through `nivra-tools`). |
+| `rust/nivra-web/src/web/v2/` | React, Vite, and TypeScript source for the read-only dashboard. |
+| `agent/` | TypeScript `pi` agent package, lane prompts, and skill definitions. |
+| `strategies/` | Shipped Luau strategy scripts, parameter JSON files, and benchmarks. |
+| `packaging/rust/` | Configuration guide, example configs, systemd units, and PostgreSQL fragments. |
+| `scripts/` | Build, QA staging, pi update, release, and documentation scripts. |
+| `verification/research/` | TLA+ models and TLC verification script for research state machines. |
+| `docs/` | Markdown guides. Run `node scripts/build-docs.mjs` to generate local HTML in `docs/html/`. |
 
-- **Algorithms-first, low-latency execution:** Sandboxed Luau strategy workers (`nivra-luau` + Landlock, zero network) run accepted or shipped reference strategies on both funded sleeves — **Cash** (`bollinger_reversion`, `vwap_trend`, `opening_range_breakout`) and **Options** (`nifty_option_orb_vwap`, `nifty_option_momentum_pullback`) — with full stage-by-stage latency histograms from quote receipt to fill gate.
-- **Three canonical model lanes (`pi` agent):**
-  - **Desk** (`desk` / `portfolio` role) — supervises strategy selection across both cash and options sleeves.
-  - **Review** (`reviewer` role) — grades closed sessions and approves or rejects learned research skills.
-  - **Research** (`researcher` role) — runs as a full coding agent in its workspace using native `pi` tools (`bash`, `read`, `write`, `edit`, `grep`, `find`, `ls`) alongside bot-bridged backtest, archive, and research-memory tools.
-- **Deterministic execution gate:** Decimal arithmetic, statutory NSE equity & option fee stacks, whole-lot sizing, single-writer sleeve fencing, proactive held-position REST quote refresh, and a strict **2-second** quote freshness bound (`MAX_FINANCIAL_AGE`).
-- **TimescaleDB market archive:** Stores immutable candle, tick, option-chain, and corporate-action receipts across sessions for pre-open preparation, after-cost replay backtesting, and historical charts.
-- **Live read-only React dashboard (`v2`):** Authenticated SSE workspace with browser-side live mark-to-market equity curves, per-sleeve status, strategy latency metrics, lane conversations, and research lineage.
-- **Signed musl releases & guarded updater:** Static Linux musl binaries with offline Ed25519-signed manifests (`scripts/release.sh`) verified before activation.
+## Quick start
 
----
-
-## Architecture
-
-![Nivra architecture](docs/assets/architecture.svg)
-
-| Layer | Technology | Responsibility |
-| --- | --- | --- |
-| **Controller & execution gate** | Rust (`nivra-engine`, `nivra-core`) | Upstox WebSocket/REST feeds, universe & option-chain prep, paper fills, stops/targets/expiry, sleeve fencing |
-| **Strategy workers** | Locked Luau (`nivra-luau`) | Landlock-isolated, no-network `strategy_actions_luau_v1` and `archive_bars_luau_v1` execution & replay |
-| **Model lanes** | TypeScript (`agent/` on `pi`) | **Desk**, **Review**, and **Research** turns with isolated sessions, budgets, and tool bridges |
-| **Market archive & books** | TimescaleDB + SQLite (`nivra-store`) | Market data archive in Postgres/TimescaleDB; paper ledger, journals, and research memory in SQLite |
-| **Dashboard** | Rust + React/Vite (`nivra-web`) | Embedded authenticated read-only workspace served over HTTP/SSE |
-
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/DIRECTION.md](docs/DIRECTION.md) for the full design.
-
----
-
-## Quick Start
-
-### Prerequisites
-
-- **Linux `x86_64`** and **Rust 1.95.0** (pinned in [rust-toolchain.toml](rust-toolchain.toml))
-- **Node 22.19+** for the `pi` agent (`agent/`) and **Node 24+** for building the dashboard (`web/v2`)
-- **PostgreSQL + TimescaleDB** when running a live paper book with candle history, replay backtesting, or past-session charts
-
-### Build & offline self-check
+1. Install the pinned Rust toolchain (`1.95.0` from `rust-toolchain.toml`) and Node 22.19+ (Node 24 for dashboard tests).
+2. Run the local verification gate from the repository root:
 
 ```sh
-git clone https://github.com/TharunChougoni/nivra.git
-cd nivra
+cargo fmt --all --check
 cargo build --workspace --all-targets --locked
-target/debug/nivra self-check
-```
-
-### Run the verification gate
-
-```sh
-cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 target/debug/nivra-tools test-budget
 target/debug/nivra-tools check-release
 ```
 
-To configure and run a paper host, follow [packaging/rust/CONFIGURATION.md](packaging/rust/CONFIGURATION.md) and [docs/OPERATIONS.md](docs/OPERATIONS.md).
+3. Build the HTML documentation site:
 
----
+```sh
+node scripts/build-docs.mjs
+```
 
-## Shipped Reference Strategies
-
-Nivra ships with 20+ reference strategies under [strategies/](strategies/README.md) (daily bar, minute bar, intraday cash action, and intraday Nifty weekly long-option action strategies).
-
-| Sleeve | Default fallback strategies |
-| --- | --- |
-| **Cash (NSE EQ)** | `bollinger_reversion`, `vwap_trend`, `opening_range_breakout` |
-| **Options (Nifty Weekly CE/PE)** | `nifty_option_orb_vwap`, `nifty_option_momentum_pullback` |
-
----
-
-## Repository Layout
-
-| Path | Responsibility |
-| --- | --- |
-| `rust/nivra-core` | Decimal finance, statutory fees, instruments, exchange calendar, quotes, paper execution, replay rules |
-| `rust/nivra-store` | SQLite paper books, durable journals, `research.sqlite`, and TimescaleDB market archive |
-| `rust/nivra-luau` | Embedded Luau VM, static AST safety check, and Landlock strategy worker containment |
-| `rust/nivra-research` | Archive bar backtest engine, option backtest, and sandboxed research workers |
-| `rust/nivra-web` | Authenticated HTTP/SSE dashboard API, redaction, operational health, and React `v2` bundle |
-| `rust/nivra-engine` | Paper controller, market feeds, strategy execution, sleeve rotation, pi lanes, autoresearch, rollover |
-| `rust/nivra-cli` | Thin `nivra` & `nivra-analysis` binaries: CLI subcommands, preflight, and signed updater |
-| `rust/nivra-tools` | Release assembly, Ed25519 signing/verification, `live-sim`, `bar-bench`, test budget, and doc checks |
-| `agent/` | TypeScript `pi` agent package (lanes, prompts, skills, tool bridge) |
-| `strategies/` | Shipped reference strategies and benchmarks |
-| `packaging/rust/` | Systemd units, configuration reference, and example configs |
-
----
+Open `docs/html/index.html` in a browser to read the documentation locally.
 
 ## Documentation
 
-- [Documentation Index](docs/README.md)
-- [Direction & Roadmap](docs/DIRECTION.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Agent Lanes & Tools](docs/AGENT.md)
-- [Strategy Contract & Execution](docs/STRATEGY.md)
-- [Research Loop & Backtesting](docs/RESEARCH.md)
-- [Dashboard](docs/DASHBOARD.md)
-- [Operations & Upgrades](docs/OPERATIONS.md)
-- [Development & Releases](docs/DEVELOPMENT.md)
-- [Contributor & Agent Rules](AGENTS.md)
+Start with the [documentation index](docs/README.md) or browse the [HTML documentation site](https://tharunchougoni.github.io/nivra/).
 
----
-
-## Disclaimer
-
-Nivra is experimental software built for **paper trading only**. Simulated paper fills do not guarantee real-world execution or profitability.
+- [Direction & Mandate](docs/DIRECTION.md) — paper-only rule and model-vs-code split.
+- [Architecture](docs/ARCHITECTURE.md) — eight crates, controller loop, risk policy, and storage.
+- [Strategy Contract](docs/STRATEGY.md) — three sleeves, execution gate, fees, and shipped fallbacks.
+- [Market Data & Archive](docs/MARKET_DATA.md) — Upstox v3 WebSockets, TimescaleDB, and corporate actions.
+- [Research Loop](docs/RESEARCH.md) — five-arena Explore, Validate, and Forward lifecycle.
+- [Research Tool Examples](docs/RESEARCH_TOOLS.md) — JSON call contracts for `evaluate` and `backtest`.
+- [Model Lanes](docs/AGENT.md) — pi lanes, triggers, budgets, and tool bridge.
+- [Dashboard](docs/DASHBOARD.md) — pages, API routes, SSE refresh, and design system.
+- [Operations](docs/OPERATIONS.md) — host setup, config changes, rollover, recovery, and releases.
+- [Development & Releases](docs/DEVELOPMENT.md) — local gate, `.qa/` staging, benchmarks, and tagging.
+- [Testing](docs/TESTING.md) — test layering, ignored archive tests, and TLA+ models.
+- [Configuration Reference](packaging/rust/CONFIGURATION.md) — every key in `paper.json`.

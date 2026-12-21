@@ -1,55 +1,45 @@
-# Direction: algorithms first, models as researchers
+# Direction: paper-only algorithmic execution
 
-Nivra runs **model-written algorithms that code executes**. This page describes
-that design and why. The [issues](https://github.com/TharunChougoni/nivra/issues)
-track each step.
+Nivra executes model-written Luau algorithms through deterministic Rust code.
+Models research, write, test, and select strategies.
+Models never place orders directly.
 
-## Why
+## Hard rules
 
-On 25 November 2026, the model-led book made one round trip in a full session,
-from 52 decision turns and 177 entry triggers. A replay of those triggers
-against the recorded quotes after paper costs gave these results:
+- **Paper only.** Nivra has no live order path and no live broker activation.
+- **Secrets stay private.** Never log, print, or commit tokens, `.env*` files, auth state, account payloads, or `data/`.
+- **Deterministic ownership.** Rust owns validation, cash, fees, fills, protective exits, and risk latches.
+- **Fresh quotes only.** Executable quotes must be at most 2 seconds old (`MAX_FINANCIAL_AGE`) with original receipt timestamps.
+- **No invented data.** Never invent instrument identifiers, lot sizes, holidays, or prices.
 
-- Buying every trigger lost money: a median of −49 bps over a 15-minute hold,
-  and only 35% of trades won.
-- Liquid names, and names the gate passed to the decision lane, were positive
-  on average but negative at the median. The edge came from a few large winners.
-- Adding 60 s of model latency did not change the result.
+## Why code executes instead of models
 
-The edge comes from *which* signals are traded and *how exits are set*. Code
-can apply that kind of rule instantly and consistently, and a backtest after
-costs can check it. A model judging each trade, about a minute behind the
-signal, adds cost and noise without an edge we can measure.
+Early paper sessions routed live intraday triggers to a model for trade-by-trade approval.
+A replay of 52 turns and 177 entry triggers on 25 November 2026 showed two facts:
 
-## Design
+- Buying every trigger lost money after costs (median -49 bps over 15 minutes, 35% wins).
+- Adding 60 seconds of model latency did not change the outcome; edge came from signal rules and exits.
 
-| Part | Role |
+Code applies rules in microseconds and backtests verify those rules after costs.
+Calling a model per trade adds latency, cost, and noise without measurable edge.
+
+## Split of responsibilities
+
+| Component | Role |
 | --- | --- |
-| Research lane | Writes strategies (entry rule, size, stop, target, time exit) after the close on the day's recorded quotes, and backtests each one after costs. |
-| Acceptance | A deterministic after-cost replay accepts or rejects a strategy and registers accepted versions, hash-pinned, in the strategy library. Paper candidates are eligible as soon as they pass replay. A forward test supplies separate evidence for the desk lane. |
-| Forward testing | One reviewed candidate can trade a separate virtual cash book on the same quote receipts as the active paper strategy. The desk lane can use a completed comparison when it selects a version. |
-| Strategy switches | The book records the run that opened each strategy position. A replacement strategy leaves inherited positions to their existing protection. |
-| Strategy executor | The paper controller runs the active strategy on eligible quote updates. It sends that strategy's actions through the execution gate: identity, cash, fees and quotes no more than 2 s old. |
-| Desk lane | Supervises the strategy on the cash and options sleeves. It picks the active strategy before the open, reviews it at the open, on regime changes, on cash health triggers and before the close. |
-| Options sleeve | A strategy from `strategy_execution.options_fallback`, chosen by the desk lane, opens long Nifty options in code. Each one is a shipped fallback with no backtest. The host records option chain signals in the archive, and the options shadow replays deterministic rules on that tape. |
-| Review lane | Reviews the day after the seal and leaves an agenda for research. |
+| Research lane (`research`) | Writes Luau strategies after the close and tests candidates in the five-arena research loop. |
+| Arena qualification | Applies deterministic after-cost gates, holdout checks, and Pocock forward tests before marking a version eligible. |
+| Desk lane (`desk`) | Selects an eligible strategy or configured fallback per sleeve and slot, or stands down. |
+| Strategy executor | Runs the active Luau strategy in a hardened worker on eligible quote updates. |
+| Execution gate | Checks instrument allowlist, held units, cash, fees, risk latches, and 2-second quote freshness. |
+| Review lane (`review`) | Runs once after the session seal and writes redacted memory for the next session. |
+| Options sleeve (`options`) | Runs long-only Nifty weekly option strategies chosen for `open`, `midday`, and `afternoon` slots. |
+| Cash sleeves (`cash_swing`, `cash_intraday`) | Run CNC daily-bar swing plans and MIS intraday action strategies in isolated capital ledgers. |
 
-Deterministic code still owns validation, credentials, cash and fees, fills and
-protection. Paper only: nothing here enables live orders.
+## Core design defaults
 
-## Order of work
-
-All six steps landed. Tracked in [#44](https://github.com/TharunChougoni/nivra/issues/44):
-
-1. Exact refusal reasons (#28, execution part), cost rates in the brief
-   (#37), and the option spot source (#38).
-2. Research after the close every day, and the quote tape it needs (#39).
-3. The strategy contract with entry and exit rules, and its after-cost
-   replay (#40).
-4. The deterministic acceptance check and automatic registration (#41).
-5. The strategy executor in the paper controller (#42).
-6. Decision lane supervision and gate bypass on cash entries (#43).
-
-Capital stays at ₹5,000 for paper trading. Costs are proportional (brokerage
-percentages are below a ₹20 cap at this order size), so the bar is to beat
-about 25–40 bps per round trip, including the spread.
+- Registered strategies generate paper actions; models research, write, and select them.
+- Each position and fill records its owning `sleeve` (`options`, `cash_intraday`, `cash_swing`) and `product` (`mis`, `cnc`, `nrml`).
+- A strategy switch leaves inherited positions under their existing protective exits or orphan-sell plans.
+- Costs include statutory Indian charges and adverse slippage. Strategies must beat costs and spreads to qualify.
+- See [GitHub Issues](https://github.com/TharunChougoni/nivra/issues) for tracked engineering work.

@@ -105,8 +105,7 @@ Use 0.01. The fee is an amount in rupees and paise, not an option price. The
 ₹0.01 per fill. The `NSE_FO` entry keeps `stt_rounding: "exact"`: STT rule 4
 rounds STT to the nearest rupee on the contract note, which covers a whole day
 of trades, and the model does not copy that rounding for premium segments.
-The cash-equity stack does use the rule; see
-[fee research](KOTAK_FEE_REVIEW.md).
+The cash-equity stack uses this rule; see [fees](../STRATEGY.md#fees).
 
 ## Configuration fragment
 

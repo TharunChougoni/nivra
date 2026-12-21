@@ -1,27 +1,43 @@
-# Documentation
+# Nivra documentation
 
-These guides describe the code on `main`. The design and its rationale are in
-[direction](DIRECTION.md). Future work is tracked in
-[GitHub Issues](https://github.com/TharunChougoni/nivra/issues).
+This index organizes all guides by application area.
+Browse the [HTML documentation site](https://tharunchougoni.github.io/nivra/) on GitHub Pages.
+Run `node scripts/build-docs.mjs` to build a local HTML copy under `docs/html/` (`docs/html/index.html`).
 
-| Guide | Read it to |
-| --- | --- |
-| [Direction](DIRECTION.md) | Understand where Nivra is going and why |
-| [Architecture](ARCHITECTURE.md) | Learn the crates, the runtime loop and the durable state |
-| [Strategy](STRATEGY.md) | See the paper mandate, the execution gate, fees and the option scope |
-| [Agent lanes](AGENT.md) | Configure the desk, research and review lanes and their triggers, tools and budgets |
-| [Research](RESEARCH.md) | Write, sandbox, replay and register strategies |
-| [Research tool examples](RESEARCH_TOOLS.md) | Call `evaluate`, `backtest`, history and finding tools with real parameter objects |
-| [Operations](OPERATIONS.md) | Set up, run, stop, resume, roll over, update and recover a paper book |
-| [Configuration](../packaging/rust/CONFIGURATION.md) | Fill in the paper config templates |
-| [Market data](MARKET_DATA.md) | Understand the Upstox feed, index context, the TimescaleDB archive and history download |
-| [Dashboard](DASHBOARD.md) | Use the read-only dashboard and its API |
-| [Development](DEVELOPMENT.md) | Build, run the gate, keep builds fast and release |
-| [Testing](TESTING.md) | Follow the test rules and the test budget |
+## Overview
 
-Reference notes: [fees](reference/KOTAK_FEE_REVIEW.md),
-[F&O paper costs](reference/NSE_FO_PAPER_COSTS.md),
-[market sources](reference/MARKET_SOURCE_REVIEW.md),
-[feed review](reference/FEED_REVIEW.md),
-[native strategy rules](reference/NATIVE_STRATEGY_RULES.md),
-[shared replay](reference/SHARED_REPLAY.md).
+- [Project README](../README.md) — capabilities, repository layout, and quick start.
+- [Direction](DIRECTION.md) — paper-only mandate and why algorithms execute instead of models.
+- [Changelog](../CHANGELOG.md) — unreleased changes and upgrade notes. Earlier history is in Git tags.
+
+## Architecture and runtime
+
+- [Architecture](ARCHITECTURE.md) — eight-crate workspace layering, runtime loop, risk policy, and durable state.
+- [Configuration](../packaging/rust/CONFIGURATION.md) — all `paper.json` keys, defaults, and example fragments.
+
+## Trading and market data
+
+- [Strategy contract and execution](STRATEGY.md) — three sleeves, execution gate, statutory Indian fees, and 18 fallbacks.
+- [Market data and archive](MARKET_DATA.md) — Upstox LTPC and Full WebSockets, REST fallback, TimescaleDB, and corporate actions.
+- [NSE F&O paper costs](reference/NSE_FO_PAPER_COSTS.md) — verified statutory charge rates and worked option example.
+- [Strategy library seeds](../strategies/README.md) — catalog of shipped Luau scripts and parameters.
+- [Strategy benchmarks](../strategies/BENCHMARK.md) — measured backtest leaderboards on real NSE data.
+
+## Research and model lanes
+
+- [Research loop and backtesting](RESEARCH.md) — five-arena protocol, Explore/Validate/Forward stages, evaluators, and sandboxes.
+- [Research tool examples](RESEARCH_TOOLS.md) — exact JSON payloads for `evaluate`, `backtest`, and evidence tools.
+- [Model lanes](AGENT.md) — `desk`, `research`, and `review` pi lanes, triggers, budgets, and tool bridge.
+- [Research verification](../verification/research/README.md) — TLA+ models and TLC invariants.
+
+## Dashboard
+
+- [Dashboard](DASHBOARD.md) — React `v2` pages, API endpoints, authentication, SSE refresh, and design tokens.
+
+## Operations, development, and testing
+
+- [Operations](OPERATIONS.md) — systemd services, config apply, rollover, halt recovery, risk resets, and updates.
+- [Development and releases](DEVELOPMENT.md) — local build gate, `.qa/` staging QA, benchmarks, and signed musl releases.
+- [Testing](TESTING.md) — crate test layering, ignored integration tests, `live-sim`, and budget limits.
+- [Rust workspace](../rust/README.md) — crate summary and toolchain pin.
+- [Fixture provenance](../fixtures/README.md) — synthetic and captured fixture sources.

@@ -680,13 +680,13 @@ export function route(hash: string): Route {
       lane: reader[1],
       ...(reader[2] ? { turn: decodeURIComponent(reader[2]) } : {}),
     };
-  const focus = /^instruments\/([^/]+)(?:\/([^/]+))?$/.exec(raw);
+  const focus = /^(instruments|charts)\/([^/]+)(?:\/([^/]+))?$/.exec(raw);
   if (focus)
     try {
       return {
-        name: "instruments",
-        instrument: decodeURIComponent(focus[1]),
-        ...(focus[2] ? { symbol: decodeURIComponent(focus[2]) } : {}),
+        name: focus[1] as "instruments" | "charts",
+        instrument: decodeURIComponent(focus[2]),
+        ...(focus[3] ? { symbol: decodeURIComponent(focus[3]) } : {}),
       };
     } catch {
       return { name: "missing" };
