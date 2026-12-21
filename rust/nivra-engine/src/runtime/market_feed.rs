@@ -322,11 +322,11 @@ impl Worker {
     /// Health is judged against a clock read under the cache lock, never a
     /// loop-start sample: a tick received after that sample has a negative age
     /// and was misread as stale once per slow (history/readiness) loop (#34).
-    pub fn snapshot(&self) -> Result<Snapshot> {
-        self.snapshot_at(millis())
+    pub fn snapshot(&self, include_points: bool) -> Result<Snapshot> {
+        self.snapshot_at(millis(), include_points)
     }
 
-    pub(super) fn snapshot_at(&self, now: i64) -> Result<Snapshot> {
+    pub(super) fn snapshot_at(&self, now: i64, include_points: bool) -> Result<Snapshot> {
         let (
             fallback,
             full_live,
@@ -342,7 +342,7 @@ impl Worker {
             let fallback = cache.fallback(now, &self.settings);
             let full_live = cache.full_live(now, &self.settings);
             // Notifications apply drained receipts in order, ahead of strategy replies.
-            let full: BTreeMap<String, Point> = if full_live {
+            let full: BTreeMap<String, Point> = if full_live && include_points {
                 cache
                     .full
                     .points
@@ -358,26 +358,30 @@ impl Worker {
             } else {
                 BTreeMap::new()
             };
-            let points = if fallback {
+            let points = if fallback || !include_points {
                 BTreeMap::new()
             } else {
                 cache.ltpc.points.clone()
             };
-            let derivatives_inputs = cache
-                .mix
-                .master_session
-                .filter(|_| {
-                    !self.settings.derivatives.underlyings.is_empty()
-                        && cache.mix.families_reason.is_none()
-                })
-                .map(|session| {
-                    (
-                        Arc::clone(&cache.mix.contracts),
-                        cache.mix.families.clone(),
-                        session,
-                        cache.mix.suspended_contracts,
-                    )
-                });
+            let derivatives_inputs = if include_points {
+                cache
+                    .mix
+                    .master_session
+                    .filter(|_| {
+                        !self.settings.derivatives.underlyings.is_empty()
+                            && cache.mix.families_reason.is_none()
+                    })
+                    .map(|session| {
+                        (
+                            Arc::clone(&cache.mix.contracts),
+                            cache.mix.families.clone(),
+                            session,
+                            cache.mix.suspended_contracts,
+                        )
+                    })
+            } else {
+                None
+            };
             let chain_silent = if full_live {
                 cache.silent_chain(now)
             } else {
@@ -486,6 +490,32 @@ pub(super) fn observe_cache(
                 .is_none_or(|age| !(0..=settings.scan_activity_timeout_ms).contains(&age))
         }) {
             scan.missing(&instrument.key, "stale");
+            continue;
+        }
+        // Fast path: when a symbol's LTPC receipt has not advanced since the
+        // last pass and its screening state is already populated, only refresh
+        // `scan_activity` instead of re-running feature/screen evaluation
+        // across ~2,800 unchanged instruments every second.
+        if let Some(sample) = scan.samples.get_mut(&instrument.key)
+            && sample.seen == point.receipt
+            && sample.source == Some(point.source)
+            && sample.price_kind.as_deref() == Some("ltpc")
+            && sample.diagnostic.is_none()
+            && !sample.reason.is_empty()
+            && sample.reason != "stale"
+            && sample.market_fields_receipt.is_none_or(|at| {
+                now.checked_sub(at).is_some_and(|age| {
+                    (0..=if sample.metadata_preloaded {
+                        settings.metadata_preload_max_age_ms
+                    } else {
+                        settings.metadata_stale_ms
+                    })
+                        .contains(&age)
+                })
+            })
+        {
+            sample.scan_activity = activity;
+            sample.fresh_for_ms = Some(settings.scan_activity_timeout_ms);
             continue;
         }
         if let Some(store) = feature_store.as_deref_mut() {

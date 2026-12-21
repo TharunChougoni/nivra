@@ -34,6 +34,9 @@ use settle::{Ending, ids, retry};
 const RETRY_MS: i64 = 5_000;
 /// How often the queued research requests are counted.
 const REQUESTS_EVERY_MS: i64 = 5_000;
+/// Minimum interval between full-universe minute-bar regime recomputations
+/// when no explicit regime was attached to the snapshot.
+const REGIME_REFRESH_MS: i64 = 15_000;
 
 pub(super) fn spawn(
     start: Start,
@@ -110,6 +113,7 @@ pub(super) struct Coordinator {
     loop_next_ms: i64,
     loop_status: (i64, Value),
     requests: (i64, usize),
+    cached_regime: (i64, Option<crate::runtime::agent::RegimeFacts>),
     reads: Reads,
     retry_at_ms: i64,
     failure: Option<String>,
@@ -156,6 +160,7 @@ impl Coordinator {
             loop_next_ms: 0,
             loop_status: (i64::MIN, Value::Null),
             requests: (i64::MIN, 0),
+            cached_regime: (i64::MIN, None),
             reads: Reads::default(),
             retry_at_ms: 0,
             failure: None,
@@ -283,11 +288,20 @@ impl Coordinator {
         let phase = phase(&c, &self.settings, s);
         let research = self.settings.lanes.contains_key(&Lane::Research);
         let supervision = self.reads.supervision.read(&c, &cfg);
-        let regime = s.regime.clone().or_else(|| {
-            s.scanner.as_ref().and_then(|scanner| {
+        let regime = if let Some(explicit) = s.regime.clone() {
+            self.cached_regime = (now, Some(explicit.clone()));
+            Some(explicit)
+        } else if now.saturating_sub(self.cached_regime.0) >= REGIME_REFRESH_MS
+            || self.cached_regime.1.is_none()
+        {
+            let computed = s.scanner.as_ref().and_then(|scanner| {
                 crate::runtime::wide::controller::market_regime(&cfg, scanner, &s.features, now)
-            })
-        });
+            });
+            self.cached_regime = (now, computed.clone());
+            computed
+        } else {
+            self.cached_regime.1.clone()
+        };
         let store = self.store(now)?;
         let open: BTreeSet<TriggerKind> = store
             .open_kinds(c.session)?

@@ -368,15 +368,14 @@ impl Controller {
             && self.history_worker.is_none()
             && (self.last_history_check == 0
                 || now - self.last_history_check >= c.history_preparation_check_interval_ms);
-        let instruments = self.universe.as_ref().map(|u| u.instruments.clone());
         if (recovery || !self.volume_history_loaded)
             && self.pending_coverage.is_none()
             && now >= self.coverage_retry_at
-            && let Some(instruments) = instruments
+            && let Some(u) = self.universe.as_ref()
         {
             match preparation_request(
                 c,
-                &instruments,
+                &u.instruments,
                 now,
                 preparation::PreparationWindow::PreOpen,
             )

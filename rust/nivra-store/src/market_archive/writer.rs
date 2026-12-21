@@ -283,7 +283,20 @@ const FEED_RECEIPT_KIND: i16 = 4;
 
 /// Insert one complete pushed receipt. Returns false on a verified retry.
 pub fn write_feed_quotes(db: &mut Client, batch: &FeedBatch<'_>) -> Result<bool> {
-    let compressed = batch.receipt.compress()?;
+    Ok(write_feed_quotes_batch(db, &[batch])? > 0)
+}
+
+/// Insert multiple pushed receipts in a single transaction with one advisory
+/// lock and one deduplicated instrument upsert. Returns how many new receipts
+/// were inserted (verified duplicate retries return 0 for that entry).
+pub fn write_feed_quotes_batch(db: &mut Client, batches: &[&FeedBatch<'_>]) -> Result<usize> {
+    if batches.is_empty() {
+        return Ok(0);
+    }
+    let mut compressed = Vec::with_capacity(batches.len());
+    for batch in batches {
+        compressed.push(batch.receipt.compress()?);
+    }
     let mut tx = db.transaction()?;
     // A pinned watermark must always imply every pushed row below it committed,
     // so feed rows take the same order lock as REST quotes.
@@ -291,20 +304,26 @@ pub fn write_feed_quotes(db: &mut Client, batch: &FeedBatch<'_>) -> Result<bool>
         "SELECT pg_advisory_xact_lock($1)",
         &[&super::QUOTE_ORDER_LOCK],
     )?;
-    let Some(receipt_id) =
-        insert_or_verify(&mut tx, FEED_RECEIPT_KIND, &batch.receipt, &compressed)?
-    else {
+    let mut all_keys: Vec<&str> = Vec::new();
+    let mut to_insert: Vec<(&FeedBatch<'_>, i64)> = Vec::with_capacity(batches.len());
+    for (batch, bytes) in batches.iter().zip(&compressed) {
+        if let Some(receipt_id) =
+            insert_or_verify(&mut tx, FEED_RECEIPT_KIND, &batch.receipt, bytes)?
+        {
+            for row in &batch.observations {
+                all_keys.push(row.instrument_key.as_str());
+            }
+            to_insert.push((batch, receipt_id));
+        }
+    }
+    if to_insert.is_empty() {
         tx.commit()?;
-        return Ok(false);
-    };
-    let keys: Vec<&str> = batch
-        .observations
-        .iter()
-        .map(|row| row.instrument_key.as_str())
-        .collect();
-    insert_instruments(&mut tx, &keys)?;
-    let rows = Json(&batch.observations);
-    tx.execute_typed(
+        return Ok(0);
+    }
+    all_keys.sort_unstable();
+    all_keys.dedup();
+    insert_instruments(&mut tx, &all_keys)?;
+    let insert_stmt = tx.prepare_typed(
         "INSERT INTO feed_obs
             (instrument_id, receipt_ms, source_ms, purpose, ltp, bid, ask, bid_qty, ask_qty,
              volume, open_interest, receipt_id, session_vwap, total_buy_qty, total_sell_qty,
@@ -319,15 +338,22 @@ pub fn write_feed_quotes(db: &mut Client, batch: &FeedBatch<'_>) -> Result<bool>
             deeper_bids jsonb
          )
          JOIN instruments i ON i.key = q.instrument_key",
-        &[
-            (&rows, Type::JSONB),
-            (&batch.receipt.received_ms, Type::INT8),
-            (&(batch.purpose as i16), Type::INT2),
-            (&receipt_id, Type::INT8),
-        ],
+        &[Type::JSONB, Type::INT8, Type::INT2, Type::INT8],
     )?;
+    for (batch, receipt_id) in &to_insert {
+        let rows = Json(&batch.observations);
+        tx.execute(
+            &insert_stmt,
+            &[
+                &rows,
+                &batch.receipt.received_ms,
+                &(batch.purpose as i16),
+                receipt_id,
+            ],
+        )?;
+    }
     tx.commit()?;
-    Ok(true)
+    Ok(to_insert.len())
 }
 
 const CANDLE_COLUMNS: &str =

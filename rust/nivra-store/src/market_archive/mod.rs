@@ -63,7 +63,7 @@ pub use writer::{
     CandleBar, CandleBatch, CandleUnit, FailedAttempt, FeedBatch, FeedBidLevel, FeedObservation,
     FeedPurpose, QuoteBatch, QuoteObservation, QuotePurpose, Receipt, import_candles,
     import_quotes, import_unavailable, write_candles, write_failed_attempt, write_failed_range,
-    write_feed_quotes, write_quotes,
+    write_feed_quotes, write_feed_quotes_batch, write_quotes,
 };
 
 pub use postgres::Client;

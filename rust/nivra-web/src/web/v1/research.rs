@@ -13,6 +13,30 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::os::unix::fs::OpenOptionsExt;
+use std::sync::{Arc, OnceLock, RwLock};
+
+type FileStamp = Option<(u64, u64, u128)>;
+type ResearchCacheKey = (PathBuf, [FileStamp; 5], bool);
+type ResearchCacheEntry = (ResearchCacheKey, Arc<CachedReply>);
+
+static RESEARCH_CACHE: OnceLock<RwLock<Option<ResearchCacheEntry>>> = OnceLock::new();
+
+fn research_cache_key(session_root: &Path, research: Option<&Path>) -> (ResearchCacheKey, bool) {
+    let agent_dir = session_root.join("model").join("agent");
+    let workspace = research
+        .map(|root| root.join("workspace"))
+        .is_some_and(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()));
+    let stamps = [
+        file_stamp(&agent_dir.join(AGENT_FILES[0])),
+        file_stamp(&agent_dir.join(AGENT_FILES[1])),
+        research.and_then(|root| file_stamp(&root.join("research.sqlite"))),
+        research.and_then(|root| file_stamp(&root.join("research.sqlite-wal"))),
+        session_root
+            .parent()
+            .and_then(|p| file_stamp(&p.join("strategy-comparison-jobs"))),
+    ];
+    ((session_root.to_path_buf(), stamps, workspace), workspace)
+}
 
 /// Research turns and trigger journal rows one read returns, newest first.
 const MAX_TURNS: usize = 50;
@@ -36,6 +60,15 @@ pub(super) fn research(head: &str, root: Option<&Path>) -> Response {
     let Some(session_root) = root else {
         return error("503 Service Unavailable", "session_unavailable");
     };
+    let research = research_root(session_root);
+    let (cache_key, workspace) = research_cache_key(session_root, research.as_deref());
+    let slot = RESEARCH_CACHE.get_or_init(|| RwLock::new(None));
+    if let Ok(guard) = slot.read()
+        && let Some((key, cached)) = guard.as_ref()
+        && *key == cache_key
+    {
+        return cached.respond(head);
+    }
     let dir = session_root.join("model").join("agent");
     let read = journal::with_journals(
         [
@@ -58,9 +91,8 @@ pub(super) fn research(head: &str, root: Option<&Path>) -> Response {
     let Ok((turns, triggers)) = read else {
         return error("503 Service Unavailable", "agent_journal_unavailable");
     };
-    let research = research_root(session_root);
-    let record = research
-        .as_deref()
+    let research_dir = research.as_deref();
+    let record = research_dir
         .ok_or("research_store_unavailable")
         .and_then(|root| {
             use nivra_store::research_v3::{ArenaStore, IdeaStatus};
@@ -123,15 +155,15 @@ pub(super) fn research(head: &str, root: Option<&Path>) -> Response {
         ),
     };
     lineage["comparisons"] = json!(comparisons(session_root));
-    let workspace = research
-        .map(|root| root.join("workspace"))
-        .is_some_and(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()));
-    json_reply(
-        head,
+    let cached = Arc::new(CachedReply::from_value(
         json!({"v":1,"turns":turns,"triggers":triggers,"memory":memory,
             "lineage":lineage,"arenas":arenas,"plan":plan,
             "workspace":{"available":workspace},"execution_authorized":false}),
-    )
+    ));
+    if let Ok(mut guard) = slot.write() {
+        *guard = Some((cache_key, Arc::clone(&cached)));
+    }
+    cached.respond(head)
 }
 
 #[derive(Deserialize, Serialize)]

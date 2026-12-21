@@ -2,7 +2,7 @@ use super::options::{OptionQueue, OptionWriter};
 use super::{ArchiveClient, MarketArchiveSettings, Result, connect, normalize};
 use crate::runtime::millis;
 use chrono::NaiveDate;
-use nivra_store::market_archive::{write_feed_quotes, write_quotes};
+use nivra_store::market_archive::{write_feed_quotes, write_feed_quotes_batch, write_quotes};
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
@@ -202,10 +202,11 @@ impl Spool {
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
-        // WAL with FULL sync makes each commit durable with one log fsync
-        // instead of the rollback journal's three.
+        // WAL with NORMAL sync is crash-safe against process exit while
+        // avoiding a synchronous EBS fsync on every pushed market-feed frame
+        // (the paper book ledger retains synchronous=FULL).
         db.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-2048; PRAGMA temp_store=MEMORY;
             CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, raw TEXT NOT NULL)",
         )?;
         db.pragma_update(None, "max_page_count", pages)?;
@@ -246,16 +247,34 @@ impl Spool {
     fn first(&self) -> Result<Option<(i64, String)>> {
         Ok(self
             .0
-            .query_row(
-                "SELECT id,raw FROM batches ORDER BY id LIMIT 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+            .prepare("SELECT id,raw FROM batches ORDER BY id LIMIT 1")?
+            .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?)
     }
 
+    fn peek_batch(&self, limit: usize) -> Result<Vec<(i64, String)>> {
+        let mut stmt = self
+            .0
+            .prepare("SELECT id,raw FROM batches ORDER BY id LIMIT ?1")?;
+        let rows = stmt.query_map([limit as i64], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     fn remove(&self, id: i64) -> Result<()> {
-        self.0.execute("DELETE FROM batches WHERE id=?1", [id])?;
+        self.0
+            .prepare("DELETE FROM batches WHERE id=?1")?
+            .execute([id])?;
+        Ok(())
+    }
+
+    fn remove_up_to(&self, max_id: i64) -> Result<()> {
+        self.0
+            .prepare("DELETE FROM batches WHERE id<=?1")?
+            .execute([max_id])?;
         Ok(())
     }
 }
@@ -268,6 +287,21 @@ enum WriteResult {
 
 trait Sink {
     fn write(&mut self, raw: &str) -> WriteResult;
+
+    /// Process a batch of spooled envelopes in order, stopping at the first
+    /// `Unavailable` result and returning one `WriteResult` per processed item.
+    fn write_batch(&mut self, raws: &[String]) -> Vec<WriteResult> {
+        let mut results = Vec::with_capacity(raws.len());
+        for raw in raws {
+            let res = self.write(raw);
+            let stop = matches!(res, WriteResult::Unavailable);
+            results.push(res);
+            if stop {
+                break;
+            }
+        }
+        results
+    }
 }
 
 pub(super) struct ArchiveSink {
@@ -355,6 +389,76 @@ impl Sink for ArchiveSink {
             }
         }
     }
+
+    fn write_batch(&mut self, raws: &[String]) -> Vec<WriteResult> {
+        let mut results = Vec::with_capacity(raws.len());
+        let mut parsed: Vec<Option<normalize::Captured<'_>>> = Vec::with_capacity(raws.len());
+        for raw in raws {
+            parsed.push(normalize::capture(raw).ok());
+        }
+        let mut idx = 0;
+        while idx < parsed.len() {
+            match &parsed[idx] {
+                None => {
+                    results.push(WriteResult::Invalid);
+                    idx += 1;
+                }
+                Some(normalize::Captured::Quotes(_)) => {
+                    let res = self.write(&raws[idx]);
+                    let stop = matches!(res, WriteResult::Unavailable);
+                    results.push(res);
+                    idx += 1;
+                    if stop {
+                        break;
+                    }
+                }
+                Some(normalize::Captured::Feed(_)) => {
+                    let start = idx;
+                    while idx < parsed.len()
+                        && matches!(parsed[idx], Some(normalize::Captured::Feed(_)))
+                    {
+                        idx += 1;
+                    }
+                    let feed_refs: Vec<_> = parsed[start..idx]
+                        .iter()
+                        .filter_map(|item| match item {
+                            Some(normalize::Captured::Feed(batch)) => Some(batch),
+                            _ => None,
+                        })
+                        .collect();
+                    let batch_outcome = self
+                        .connection()
+                        .and_then(|db| write_feed_quotes_batch(db, &feed_refs));
+                    match batch_outcome {
+                        Ok(_) => {
+                            for _ in start..idx {
+                                results.push(WriteResult::Stored);
+                            }
+                        }
+                        Err(_) => {
+                            // Fall back to one-by-one writes so a single bad
+                            // frame never drops valid siblings in the batch.
+                            self.db = None;
+                            let mut stopped = false;
+                            for raw in &raws[start..idx] {
+                                let res = self.write(raw);
+                                let stop = matches!(res, WriteResult::Unavailable);
+                                results.push(res);
+                                if stop {
+                                    stopped = true;
+                                    break;
+                                }
+                            }
+                            if stopped {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        results
+    }
 }
 
 enum Replay {
@@ -413,26 +517,44 @@ impl Capture {
             return Ok(Replay::Progress);
         }
 
-        let first = self
+        let batch = self
             .spool
             .lock()
             .map_err(|_| "archive_spool_unavailable")?
-            .first()?;
-        let Some((id, raw)) = first else {
+            .peek_batch(32)?;
+        if batch.is_empty() {
             return Ok(Replay::Empty);
-        };
-        match sink.write(&raw) {
-            WriteResult::Unavailable => return Ok(Replay::Unavailable),
-            WriteResult::Stored => {}
-            WriteResult::Invalid => {
-                dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        let raws: Vec<String> = batch.iter().map(|(_, raw)| raw.clone()).collect();
+        let outcomes = sink.write_batch(&raws);
+        let mut last_done: Option<i64> = None;
+        let mut unavailable = false;
+        for ((id, _), outcome) in batch.into_iter().zip(outcomes) {
+            match outcome {
+                WriteResult::Unavailable => {
+                    unavailable = true;
+                    break;
+                }
+                WriteResult::Stored => {
+                    last_done = Some(id);
+                }
+                WriteResult::Invalid => {
+                    dropped.fetch_add(1, Ordering::Relaxed);
+                    last_done = Some(id);
+                }
             }
         }
-        self.spool
-            .lock()
-            .map_err(|_| "archive_spool_unavailable")?
-            .remove(id)?;
-        Ok(Replay::Progress)
+        if let Some(max_id) = last_done {
+            self.spool
+                .lock()
+                .map_err(|_| "archive_spool_unavailable")?
+                .remove_up_to(max_id)?;
+            return Ok(Replay::Progress);
+        }
+        if unavailable {
+            return Ok(Replay::Unavailable);
+        }
+        Ok(Replay::Empty)
     }
 }
 

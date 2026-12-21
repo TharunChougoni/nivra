@@ -80,10 +80,14 @@ impl Link {
     }
 
     pub fn step(&mut self, transport: &mut impl Transport, now: i64) -> bool {
-        if self.cache.lock().ok().is_some_and(|mut c| {
-            let socket = c.socket(self.mode);
-            !socket.connected && now < socket.next_retry
-        }) {
+        let (mut connected, next_retry) = match self.cache.lock() {
+            Ok(mut c) => {
+                let socket = c.socket(self.mode);
+                (socket.connected, socket.next_retry)
+            }
+            Err(_) => return false,
+        };
+        if !connected && now < next_retry {
             return false;
         }
         if now - self.token_checked >= self.settings.token_check_ms || self.revision.is_none() {
@@ -96,6 +100,7 @@ impl Link {
                         let retry_ms = self.retry_ms;
                         self.failure(transport, now, "feed_token_refreshed_resubscribe");
                         self.retry_ms = retry_ms;
+                        connected = false;
                         if let Ok(mut cache) = self.cache.lock() {
                             cache.socket(self.mode).next_retry = now;
                         }
@@ -108,17 +113,7 @@ impl Link {
                 }
             }
         }
-        let (connected, next_retry) = match self.cache.lock() {
-            Ok(mut c) => {
-                let socket = c.socket(self.mode);
-                (socket.connected, socket.next_retry)
-            }
-            Err(_) => return false,
-        };
         if !connected {
-            if now < next_retry {
-                return false;
-            }
             match transport.connect(self.mode.wire(), &self.keys) {
                 Ok(()) => {
                     self.current = self.keys.iter().cloned().collect();
@@ -163,13 +158,15 @@ impl Link {
                 return false;
             }
         };
-        let expired = self.cache.lock().ok().is_some_and(|mut c| {
-            c.socket(self.mode)
-                .last_activity
-                .is_some_and(|at| now - at > self.settings.heartbeat_timeout_ms)
-        });
-        if expired {
-            self.failure(transport, now, "feed_heartbeat_timeout");
+        if !received {
+            let expired = self.cache.lock().ok().is_some_and(|mut c| {
+                c.socket(self.mode)
+                    .last_activity
+                    .is_some_and(|at| now - at > self.settings.heartbeat_timeout_ms)
+            });
+            if expired {
+                self.failure(transport, now, "feed_heartbeat_timeout");
+            }
         }
         received
     }

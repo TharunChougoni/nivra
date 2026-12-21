@@ -792,7 +792,7 @@ fn execute(args: &Args) -> Result<()> {
         if active_burst && now_inst >= next_refresh {
             let t0 = Instant::now();
             let now_ms = sim_now();
-            let snapshot = worker.snapshot_at(now_ms)?;
+            let snapshot = worker.snapshot_at(now_ms, true)?;
             let t_snap = t0.elapsed().as_micros() as u64;
 
             let t1 = Instant::now();

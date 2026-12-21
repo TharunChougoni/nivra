@@ -34,11 +34,13 @@ pub(crate) fn project(
         .collect();
     let recommended = nivra_core::execution::ScreenPolicy::recommended();
     let policy = settings.screens.as_ref().unwrap_or(&recommended);
+    let policy_valid = policy.validate().is_ok();
     struct EligibleRow<'a> {
         instrument: &'a Instrument,
         sample: &'a nivra_core::execution::Sample,
         age: Option<i64>,
         change: Option<f64>,
+        rank_score: f64,
         reason: &'a str,
     }
     let mut eligible_rows: Vec<EligibleRow<'_>> = Vec::with_capacity(cash.len());
@@ -46,6 +48,8 @@ pub(crate) fn project(
     let mut unavailable_count = 0_usize;
     let mut reasons = std::collections::BTreeMap::<&str, usize>::new();
     let mut changes = Vec::with_capacity(cash.len());
+    let mut seen_cash = std::collections::HashSet::<&str>::with_capacity(cash.len());
+    let mut universe_valid = policy_valid && cash.len() <= 100_000;
     let mut fresh = 0_usize;
     let mut stale = 0_usize;
     let mut unseen = 0_usize;
@@ -53,6 +57,11 @@ pub(crate) fn project(
     let mut metadata_preloaded_count = 0_usize;
     let mut metadata_preloaded_oldest_age_ms = None::<i64>;
     for &instrument in &cash {
+        if universe_valid
+            && (instrument.key.is_empty() || !seen_cash.insert(instrument.key.as_str()))
+        {
+            universe_valid = false;
+        }
         let sample = scan.samples.get(&instrument.key);
         if let Some(s) = sample
             && s.metadata_preloaded
@@ -138,11 +147,46 @@ pub(crate) fn project(
                 reason
             };
             if reason == "eligible_no_signal" {
+                let current = sample
+                    .current
+                    .as_ref()
+                    .or_else(|| sample.history.last())
+                    .map(|p| p.amount().to_f64())
+                    .filter(|p| p.is_finite() && *p > 0.0);
+                let window_start = sample.history.len().saturating_sub(20);
+                let abs_move = current.and_then(|cur| {
+                    let score = sample
+                        .history
+                        .get(window_start)
+                        .map(|p| p.amount().to_f64())
+                        .filter(|&first| first > 0.0)
+                        .map_or(0.0, |first| ((cur / first - 1.0) * 10_000.0).abs());
+                    score.is_finite().then_some(score)
+                });
+                let rank_score = match abs_move {
+                    Some(score)
+                        if sample.market_fields.is_some()
+                            && age.is_some_and(|a| {
+                                let freshness = if sample.scan_activity.is_some() {
+                                    sample.fresh_for_ms.unwrap_or(settings.max_scan_age_ms)
+                                } else {
+                                    settings.max_scan_age_ms.min(
+                                        sample.fresh_for_ms.unwrap_or(settings.max_scan_age_ms),
+                                    )
+                                };
+                                (0..=freshness).contains(&a)
+                            }) =>
+                    {
+                        score
+                    }
+                    _ => f64::NEG_INFINITY,
+                };
                 eligible_rows.push(EligibleRow {
                     instrument,
                     sample,
                     age,
                     change,
+                    rank_score,
                     reason,
                 });
             }
@@ -161,28 +205,14 @@ pub(crate) fn project(
             }
         }
     }
-    // The built-in composition owns default ranking. Keep presentation and
-    // diagnostics separate so existing journals and model evidence stay identical.
-    let universe: Vec<&str> = cash.iter().map(|i| i.key.as_str()).collect();
-    let default_ranking = nivra_core::strategy::rank_default_scanner_with_policy(
-        &nivra_core::strategy::StrategySpec::default(),
-        scan,
-        &universe,
-        now,
-        settings.max_scan_age_ms,
-        policy,
-    );
-    if let Ok(ranked_keys) = default_ranking {
-        let ranks: std::collections::HashMap<&str, usize> = ranked_keys
-            .into_iter()
-            .enumerate()
-            .map(|(rank, key)| (key, rank))
-            .collect();
-        eligible_rows.sort_by_key(|row| {
-            ranks
-                .get(row.instrument.key.as_str())
-                .copied()
-                .unwrap_or(usize::MAX)
+    // Single-pass exact parity with `rank_default_scanner_with_policy`: sort
+    // eligible rows by descending 20-sample |move_bps| then key ascending
+    // without re-scanning all 2,800 samples or allocating extra hash maps.
+    if universe_valid {
+        eligible_rows.sort_unstable_by(|a, b| {
+            b.rank_score
+                .total_cmp(&a.rank_score)
+                .then_with(|| a.instrument.key.cmp(&b.instrument.key))
         });
     } else {
         // Invalid universe/cache admission supplies no selectable evidence.

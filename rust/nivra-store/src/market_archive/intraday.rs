@@ -2,15 +2,16 @@
 //! mid-session can rebuild its minute bars from what was archived.
 use super::{Client, Result, options::OptionSpot};
 use chrono::NaiveDate;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// How long a restart may spend reading one session's prices.
 const RESTORE_TIMEOUT: &str = "SET LOCAL statement_timeout = '60s'";
 
-/// Query window for one restore chunk. Chunking bounds both the database's
-/// result set and the client's transient row memory across a full session.
-const RESTORE_CHUNK_MINUTES: i64 = 15;
+/// Query window for one restore chunk. Larger 60-minute chunks eliminate
+/// repeated TimescaleDB query planning (~300 ms per chunk) while still
+/// bounding transient row memory to ~70k rows per window.
+const RESTORE_CHUNK_MINUTES: i64 = 60;
 const MINUTE_MS: i64 = 60_000;
 
 /// The index spot each option poll carried in `[from_ms, to_ms)`, oldest
@@ -63,7 +64,35 @@ where
     if from_ms >= to_ms {
         return Ok(());
     }
-    let mut keys: HashSet<Arc<str>> = HashSet::new();
+    let mut tx = db.build_transaction().read_only(true).start()?;
+    tx.batch_execute(RESTORE_TIMEOUT)?;
+    let mut keys: HashMap<i32, Arc<str>> = HashMap::new();
+    for row in tx.query("SELECT id, key FROM instruments", &[])? {
+        let id: i32 = row.get(0);
+        let key: &str = row.get(1);
+        keys.insert(id, Arc::from(key));
+    }
+    let stmt = tx.prepare(
+        "WITH obs AS (
+             SELECT instrument_id, receipt_ms, ltp FROM quote_obs
+             WHERE receipt_ms >= $1 AND receipt_ms < $2 AND ltp > 0 AND source_ms <= receipt_ms
+             UNION ALL
+             SELECT instrument_id, receipt_ms, ltp FROM feed_obs
+             WHERE receipt_ms >= $1 AND receipt_ms < $2 AND ltp > 0 AND source_ms <= receipt_ms
+         )
+         SELECT instrument_id,
+                min(receipt_ms) AS first_ms,
+                first(ltp, receipt_ms) AS first_ltp,
+                last(receipt_ms, ltp) AS high_ms,
+                max(ltp) AS high_ltp,
+                first(receipt_ms, ltp) AS low_ms,
+                min(ltp) AS low_ltp,
+                max(receipt_ms) AS last_ms,
+                last(ltp, receipt_ms) AS last_ltp
+         FROM obs
+         GROUP BY instrument_id, receipt_ms / 60000
+         ORDER BY receipt_ms / 60000, instrument_id",
+    )?;
     let mut chunk_start = from_ms;
     while chunk_start < to_ms {
         let chunk_end = (chunk_start / MINUTE_MS)
@@ -75,51 +104,34 @@ where
         } else {
             chunk_end
         };
-        let rows = {
-            let mut tx = db.build_transaction().read_only(true).start()?;
-            tx.batch_execute(RESTORE_TIMEOUT)?;
-            let rows = tx.query(
-                "WITH obs AS (
-                     SELECT instrument_id, receipt_ms, ltp FROM quote_obs
-                     WHERE receipt_ms >= $1 AND receipt_ms < $2 AND ltp > 0 AND source_ms <= receipt_ms
-                     UNION ALL
-                     SELECT instrument_id, receipt_ms, ltp FROM feed_obs
-                     WHERE receipt_ms >= $1 AND receipt_ms < $2 AND ltp > 0 AND source_ms <= receipt_ms
-                 ), ranked AS (
-                     SELECT instrument_id, receipt_ms, ltp,
-                         row_number() OVER (w ORDER BY receipt_ms, ltp) AS first,
-                         row_number() OVER (w ORDER BY receipt_ms DESC, ltp DESC) AS last,
-                         row_number() OVER (w ORDER BY ltp DESC, receipt_ms) AS high,
-                         row_number() OVER (w ORDER BY ltp, receipt_ms) AS low
-                     FROM obs
-                     WINDOW w AS (PARTITION BY instrument_id, receipt_ms / 60000)
-                 )
-                 SELECT i.key, r.receipt_ms, r.ltp
-                 FROM ranked r JOIN instruments i ON i.id = r.instrument_id
-                 WHERE r.first = 1 OR r.last = 1 OR r.high = 1 OR r.low = 1
-                 ORDER BY r.receipt_ms, i.key",
-                &[&chunk_start, &chunk_end],
-            )?;
-            tx.commit()?;
-            rows
-        };
+        let rows = tx.query(&stmt, &[&chunk_start, &chunk_end])?;
         for row in rows {
-            let key_text: &str = row.get(0);
-            let key = match keys.get(key_text) {
-                Some(key) => Arc::clone(key),
-                None => {
-                    let key: Arc<str> = Arc::from(key_text);
-                    keys.insert(Arc::clone(&key));
-                    key
-                }
+            let instrument_id: i32 = row.get(0);
+            let Some(key) = keys.get(&instrument_id) else {
+                continue;
             };
-            visit(IntradayPrice {
-                key,
-                receipt_ms: row.get(1),
-                ltp_paise: row.get(2),
-            })?;
+            let mut pts = [
+                (row.get::<_, i64>(1), row.get::<_, i64>(2)),
+                (row.get::<_, i64>(3), row.get::<_, i64>(4)),
+                (row.get::<_, i64>(5), row.get::<_, i64>(6)),
+                (row.get::<_, i64>(7), row.get::<_, i64>(8)),
+            ];
+            pts.sort_by_key(|&(ms, _)| ms);
+            let mut last_ms: Option<i64> = None;
+            for (receipt_ms, ltp_paise) in pts {
+                if last_ms == Some(receipt_ms) {
+                    continue;
+                }
+                last_ms = Some(receipt_ms);
+                visit(IntradayPrice {
+                    key: Arc::clone(key),
+                    receipt_ms,
+                    ltp_paise,
+                })?;
+            }
         }
         chunk_start = chunk_end;
     }
+    tx.commit()?;
     Ok(())
 }

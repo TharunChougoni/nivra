@@ -97,6 +97,60 @@ pub(crate) fn dispatch(
     }
 }
 
+#[derive(Clone)]
+pub(super) struct CachedReply {
+    etag: String,
+    json: Vec<u8>,
+    gz: Option<Vec<u8>>,
+}
+
+impl CachedReply {
+    pub(super) fn from_value(body: serde_json::Value) -> Self {
+        let body = crate::transcript::redact(&body);
+        let json = body.to_string().into_bytes();
+        let etag = format!("\"{}\"", &digest(&json)[..16]);
+        let gz = (json.len() >= 1024).then(|| super::gzip(&json, 1));
+        Self { etag, json, gz }
+    }
+
+    pub(super) fn respond(&self, head: &str) -> Response {
+        let matched = values(head, "if-none-match") == [self.etag.as_str()];
+        if matched {
+            let mut reply = response("304 Not Modified", "application/json", "");
+            reply.cache = Cow::Borrowed("private, no-cache");
+            reply.etag = Some(self.etag.clone());
+            reply.vary = true;
+            return reply;
+        }
+        let (body, encoding) = if let Some(gz) = &self.gz
+            && super::accepts_gzip(head)
+        {
+            (gz.clone(), Some("gzip"))
+        } else {
+            (self.json.clone(), None)
+        };
+        let mut reply = response("200 OK", "application/json", body);
+        reply.cache = Cow::Borrowed("private, no-cache");
+        reply.etag = Some(self.etag.clone());
+        if let Some(enc) = encoding {
+            reply.encoding = Some(enc);
+        }
+        reply.vary = true;
+        reply
+    }
+}
+
+pub(super) fn file_stamp(path: &Path) -> Option<(u64, u64, u128)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Some((meta.ino(), meta.len(), mtime_ns))
+}
+
 fn json_reply(head: &str, body: serde_json::Value) -> Response {
     let body = crate::transcript::redact(&body);
     let text = body.to_string();
@@ -112,17 +166,25 @@ fn content_reply(head: &str, body: serde_json::Value, content: &serde_json::Valu
 }
 fn tagged_reply(head: &str, text: String, etag: String) -> Response {
     let matched = values(head, "if-none-match") == [etag.as_str()];
-    let mut reply = response(
-        if matched {
-            "304 Not Modified"
-        } else {
-            "200 OK"
-        },
-        "application/json",
-        if matched { "" } else { &text },
-    );
+    if matched {
+        let mut reply = response("304 Not Modified", "application/json", "");
+        reply.cache = Cow::Borrowed("private, no-cache");
+        reply.etag = Some(etag);
+        reply.vary = true;
+        return reply;
+    }
+    let (body, encoding) = if text.len() >= 1024 && super::accepts_gzip(head) {
+        (super::gzip(text.as_bytes(), 1), Some("gzip"))
+    } else {
+        (text.into_bytes(), None)
+    };
+    let mut reply = response("200 OK", "application/json", body);
     reply.cache = Cow::Borrowed("private, no-cache");
     reply.etag = Some(etag);
+    if let Some(enc) = encoding {
+        reply.encoding = Some(enc);
+    }
+    reply.vary = true;
     reply
 }
 /// Order authority is explicit: paper mode executes against the deterministic

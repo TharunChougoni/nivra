@@ -352,7 +352,9 @@ impl Controller {
                 }
             }
             if let Some(worker) = &self.feed_worker {
-                let mut snapshot = worker.snapshot()?;
+                let want_points = now - self.last_rank >= settings.tick_ms
+                    || self.strategy_promotion_at(now).is_some_and(|at| now >= at);
+                let mut snapshot = worker.snapshot(want_points)?;
                 note_feed_health(&self.feature_store, snapshot.now, !snapshot.fallback);
                 self.feed_health = snapshot.health;
                 self.feed_full_live = snapshot.full_live;
@@ -361,9 +363,7 @@ impl Controller {
                 self.feed_health["depth"] = depth;
                 self.feed_chain_silent = snapshot.chain_silent.clone();
                 feed_fallback = snapshot.fallback;
-                if now - self.last_rank >= settings.tick_ms
-                    || self.strategy_promotion_at(now).is_some_and(|at| now >= at)
-                {
+                if want_points {
                     let mut store = self
                         .feature_store
                         .lock()

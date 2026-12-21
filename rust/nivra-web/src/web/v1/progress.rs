@@ -5,6 +5,13 @@ use nivra_store::research_memory::Store;
 use nivra_store::research_v3::ArenaStore;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{OnceLock, RwLock};
+
+type FileStamp = Option<(u64, u64, u128)>;
+type ProgressCacheKey = (PathBuf, FileStamp, FileStamp);
+type ProgressCacheEntry = (ProgressCacheKey, Arc<CachedReply>);
+
+static PROGRESS_CACHE: OnceLock<RwLock<Option<ProgressCacheEntry>>> = OnceLock::new();
 
 use nivra_core::book::SleeveId;
 use nivra_core::strategy_controls::{ControlLog, disabled, pinned};
@@ -74,6 +81,52 @@ pub(super) fn read(
         }
         (offset, limit, days) = (cursor, size, n);
     }
+    if matches!(route, Route::Progress) {
+        let key = (
+            path.clone(),
+            file_stamp(&path.join("research.sqlite")),
+            file_stamp(&path.join("research.sqlite-wal")),
+        );
+        let slot = PROGRESS_CACHE.get_or_init(|| RwLock::new(None));
+        if let Ok(guard) = slot.read()
+            && let Some((cached_key, cached)) = guard.as_ref()
+            && *cached_key == key
+        {
+            return cached.respond(head);
+        }
+        if matches!(path.join("research.sqlite").try_exists(), Ok(false)) {
+            let cached = Arc::new(CachedReply::from_value(
+                json!({"v":1,"rows":[],"sessions":[],"nights":[],"trajectories":[],"forward_tests":[],"next":null}),
+            ));
+            if let Ok(mut guard) = slot.write() {
+                *guard = Some((key, Arc::clone(&cached)));
+            }
+            return cached.respond(head);
+        }
+        let built = (|| {
+            let store = Store::open_read_only(&path).map_err(|e| e.0)?;
+            let arenas = ArenaStore::read_only(store.into_connection());
+            let nights = arenas.dashboard_nights(14).map_err(|e| e.0)?;
+            let trajectories = arenas.dashboard_trajectories().map_err(|e| e.0)?;
+            let forward_tests = arenas.dashboard_forward_tests().map_err(|e| e.0)?;
+            Ok::<_, &str>(json!({
+                "v": 1,
+                "nights": nights,
+                "trajectories": trajectories,
+                "forward_tests": forward_tests,
+            }))
+        })();
+        return match built {
+            Ok(body) => {
+                let cached = Arc::new(CachedReply::from_value(body));
+                if let Ok(mut guard) = slot.write() {
+                    *guard = Some((key, Arc::clone(&cached)));
+                }
+                cached.respond(head)
+            }
+            Err(reason) => error("503 Service Unavailable", reason),
+        };
+    }
     if matches!(path.join("research.sqlite").try_exists(), Ok(false)) {
         return json_reply(
             head,
@@ -84,18 +137,6 @@ pub(super) fn read(
         let store = Store::open_read_only(&path).map_err(|e| e.0)?;
         if matches!(route, Route::Decisions) {
             return Ok(json!({"v":1,"rows":store.decision_results().map_err(|e|e.0)?}));
-        }
-        if matches!(route, Route::Progress) {
-            let arenas = ArenaStore::read_only(store.into_connection());
-            let nights = arenas.dashboard_nights(14).map_err(|e| e.0)?;
-            let trajectories = arenas.dashboard_trajectories().map_err(|e| e.0)?;
-            let forward_tests = arenas.dashboard_forward_tests().map_err(|e| e.0)?;
-            return Ok(json!({
-                "v": 1,
-                "nights": nights,
-                "trajectories": trajectories,
-                "forward_tests": forward_tests,
-            }));
         }
         let controls = controls(root)?;
         let (sleeves, slot, policy) = {
