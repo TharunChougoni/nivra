@@ -1233,6 +1233,43 @@ fn run_validation(
     Ok(Some(result))
 }
 
+/// Recover promotion for a candidate whose Validate evaluation already passed
+/// on the active partition (e.g. if an earlier promotion step aborted after the
+/// validation look committed). Idempotent when a promotion row already exists.
+pub(crate) fn recover_promotion(
+    x: &Ctx<'_>,
+    store: &mut Store,
+    arenas: &mut ArenaStore,
+    candidate_id: i64,
+    night: NaiveDate,
+) -> Result<bool> {
+    if arenas
+        .promotions()?
+        .iter()
+        .any(|p| p.candidate_id == candidate_id)
+    {
+        return Ok(false);
+    }
+    let Some(candidate) = arenas.candidate(candidate_id)? else {
+        return Ok(false);
+    };
+    let Some(partition) = arenas.active_partition(candidate.arena)? else {
+        return Ok(false);
+    };
+    let Some(val) = arenas
+        .evaluation(candidate_id, partition.id, Tier::Validate)?
+        .filter(|e| e.state == "scored" && e.verdict.as_deref() == Some("pass"))
+    else {
+        return Ok(false);
+    };
+    let evidence = evidence_of(val.evidence_blob.as_deref())?;
+    promote(x, store, arenas, &candidate, &evidence, night)?;
+    Ok(arenas
+        .promotions()?
+        .iter()
+        .any(|p| p.candidate_id == candidate_id))
+}
+
 /// Start a validated candidate's forward test when its arena has room and
 /// its family holds fewer than two live champions, then register it.
 fn promote(
@@ -2010,7 +2047,13 @@ mod tests {
         for _ in 0..200 {
             assert_eq!(stored_daily_returns(Some(&blob))?, expected);
         }
-        // Keep the options sleeve import used by the shared test helpers.
+        // Float strategy params must hash and promote cleanly without
+        // triggering canonical_json_float_unsupported.
+        let float_id = crate::runtime::strategy_library::strategy_id(
+            &"a".repeat(64),
+            &json!({"bear_scale": 0.5, "zero": -0.0}),
+        )?;
+        assert_eq!(float_id.len(), 64);
         assert_eq!(ArenaId::OptionsOpen.sleeve(), SleeveId::Options);
         Ok(())
     }

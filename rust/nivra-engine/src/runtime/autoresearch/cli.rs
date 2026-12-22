@@ -314,7 +314,7 @@ pub fn run(args: Args) -> ExitCode {
                 }
                 let mut validate_out = Vec::new();
                 for &cid in validate {
-                    let res = super::arena::request_validation(
+                    let mut res = super::arena::request_validation(
                         &x,
                         &mut store,
                         &mut arenas,
@@ -322,6 +322,11 @@ pub fn run(args: Args) -> ExitCode {
                         night,
                         cid,
                     )?;
+                    if res["reason"] == "look_already_used"
+                        && super::arena::recover_promotion(&x, &mut store, &mut arenas, cid, night)?
+                    {
+                        res = json!({"passed": true, "reason": "recovered_promotion"});
+                    }
                     validate_out.push(json!({"candidate_id": cid, "result": res}));
                 }
                 let registered =
