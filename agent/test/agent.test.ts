@@ -606,6 +606,40 @@ test("editing a lane prompt file on disk reloads on the next turn without restar
   agent.dispose();
 });
 
+test("research lane loads AGENTS.md behavioral instructions and reloads on edit", async () => {
+  const customPrompts = mkdtempSync(join(tmpdir(), "nivra-agents-md-"));
+  mkdirSync(join(customPrompts, "tasks"), { recursive: true });
+  writeFileSync(join(customPrompts, "research.md"), "Research role v1");
+  writeFileSync(join(customPrompts, "desk.md"), "Desk role v1");
+  writeFileSync(join(customPrompts, "AGENTS.md"), "Never retry worker timeouts v1");
+
+  const script: FakeScript = {
+    turns: [
+      { lane: "research", steps: [{ text: "r1" }] },
+      { lane: "research", steps: [{ text: "r2" }] },
+      { lane: "desk", steps: [{ text: "d1" }] },
+    ],
+  };
+  const { dir, agent, run } = await harness(script, () => ({ ok: true, output: {} }), {
+    promptsDir: customPrompts,
+  });
+
+  const first = await run(turn("a1", "research", dir, "2026-12-22", []));
+  assert.equal(first.status, "ok", first.error);
+  assert.ok(agent.systemPrompt("research")?.includes("Never retry worker timeouts v1"));
+
+  writeFileSync(join(customPrompts, "AGENTS.md"), "Never retry worker timeouts v2");
+  const second = await run(turn("a2", "research", dir, "2026-12-22", []));
+  assert.equal(second.status, "ok", second.error);
+  assert.notEqual(second.prompt_sha256, first.prompt_sha256);
+  assert.ok(agent.systemPrompt("research")?.includes("Never retry worker timeouts v2"));
+
+  const desk = await run(turn("a3", "desk", dir, "2026-12-22", []));
+  assert.equal(desk.status, "ok", desk.error);
+  assert.ok(!agent.systemPrompt("desk")?.includes("Never retry worker timeouts"));
+  agent.dispose();
+});
+
 test("an autonomous research prompt reaches the model as written, other briefs keep the brief and trigger frame", () => {
   const prompt = "# Research goal turn\n\n## Your task\n\nRead the idea files.";
   assert.equal(briefText({ brief: prompt, trigger: { kind: "autoresearch", step: "goal" } }), prompt);

@@ -203,6 +203,23 @@ fn clean_diagnostics(e: &Evidence, g: &Gates) -> Value {
         "scenarios": scenarios,
     })
 }
+/// Whether a scored Explore gate reason means the candidate cleared [`clean`]
+/// (contract, activity, drawdown and normal/stress cost checks). Only clean
+/// trials belong in the comparable-Sharpe pool that estimates DSR dispersion.
+pub fn is_clean_gate_reason(reason: &str) -> bool {
+    !matches!(
+        reason,
+        "research_gates_invalid"
+            | "evaluation_failures"
+            | "open_positions"
+            | "insufficient_activity"
+            | "drawdown_exceeded"
+            | "daily_evidence_invalid"
+            | "scenario_missing"
+            | "scenario_failed"
+    )
+}
+
 fn clean(e: &Evidence, g: &Gates) -> Result<(), &'static str> {
     g.validate()?;
     if e.failures > 0 {

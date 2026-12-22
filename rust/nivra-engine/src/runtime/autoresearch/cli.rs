@@ -129,6 +129,16 @@ enum Action {
     },
     /// Back up and migrate research.sqlite in place to the v3 five-arena schema.
     Migrate,
+    /// Re-evaluate frozen candidates on active partitions, run Validate on
+    /// selected IDs, and flush any passing promotions into the strategy library.
+    Validate {
+        /// Frozen candidate IDs to re-score on Explore in order before validating.
+        #[arg(long, value_delimiter = ',')]
+        explore: Vec<i64>,
+        /// Frozen candidate IDs to run through Validate and promote if passing.
+        #[arg(long, value_delimiter = ',')]
+        validate: Vec<i64>,
+    },
 }
 
 fn load(args: &Args) -> Result<(Config, PlannerConfig)> {
@@ -250,6 +260,82 @@ pub fn run(args: Args) -> ExitCode {
                     );
                 }
                 json!({"status":"migrated","schema_version":7,"arenas":rows})
+            }
+            Action::Validate { explore, validate } => {
+                let settings = enabled(&cfg).ok_or("autoresearch_disabled")?;
+                if rollover::controller_lock(&c).is_err() {
+                    return Err("controller_running".into());
+                }
+                let now = millis();
+                let (_, _, last_sealed) = calendar(&c, now);
+                let mut store = open(&c)?;
+                let mut arenas = super::open_arena(&c)?;
+                let owner = format!("validate-cli:{}", std::process::id());
+                let lease = store
+                    .acquire_lease(
+                        "coordinator",
+                        &owner,
+                        std::process::id(),
+                        now,
+                        60 * 60 * 1000,
+                        &|_| true,
+                    )?
+                    .ok_or("research_lease_busy")?;
+                let x = super::arena::Ctx {
+                    c: &c,
+                    cfg: &cfg,
+                    settings,
+                    runner: &super::runner::Archive,
+                    now,
+                    stop: &host_pressure,
+                };
+                let rolled =
+                    super::arena::ensure_partitions(&x, &mut arenas, last_sealed, last_sealed)?;
+                let night = nivra_core::time::ist_date(now);
+                let mut explore_out = Vec::new();
+                for &cid in explore {
+                    let res = super::arena::re_explore_candidate(
+                        &x,
+                        &mut store,
+                        &mut arenas,
+                        lease.generation,
+                        night,
+                        cid,
+                    )?;
+                    explore_out.push(json!({
+                        "candidate_id": cid,
+                        "arena": res["arena"],
+                        "verdict": res["verdict"],
+                        "reason": res["reason"],
+                        "sharpe": res["curve"]["sharpe"],
+                        "can_request_validation": res["can_request_validation"],
+                        "validation_blocked": res["validation_blocked"],
+                    }));
+                }
+                let mut validate_out = Vec::new();
+                for &cid in validate {
+                    let res = super::arena::request_validation(
+                        &x,
+                        &mut store,
+                        &mut arenas,
+                        lease.generation,
+                        night,
+                        cid,
+                    )?;
+                    validate_out.push(json!({"candidate_id": cid, "result": res}));
+                }
+                let registered =
+                    super::promotion::flush_library(&c, &cfg, &mut store, &mut arenas, now)?;
+                let published = super::promotion::publish_rungs(&c, settings, &arenas)?;
+                let status = super::promotion::status(&arenas, None)?;
+                json!({
+                    "rolled_partitions": rolled,
+                    "explore": explore_out,
+                    "validate": validate_out,
+                    "registered": registered,
+                    "published_rungs": published,
+                    "forward_tests": status["forward_tests"],
+                })
             }
         })
     })();

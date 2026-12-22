@@ -236,10 +236,13 @@ fn arena_schema() -> Value {
     json!({"type":"string","enum":ArenaId::ALL.map(ArenaId::as_str)})
 }
 
+const FINDING_OBSERVATION_MAX: usize = 1200;
+const FINDING_FIELD_MAX: usize = 600;
+
 /// The arena research tools the autonomous research turns see.
 pub(crate) fn tool_definitions() -> Vec<Value> {
     let id = || json!({"type":["integer","null"],"minimum":1});
-    let text = |max: u32| json!({"type":"string","minLength":1,"maxLength":max});
+    let text = |max: usize| json!({"type":"string","minLength":1,"maxLength":max});
     let source = json!({"type":"string","minLength":1,"maxLength":256,"description":"strategies/<name>/draft.luau, scratch/<name>.luau or a shipped baseline reference/strategies/<name>.luau in the research workspace."});
     vec![
         function(
@@ -267,7 +270,10 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
             "Record one immutable finding about a candidate or an observation: what you saw, where it holds, its limitation and the next test. Negative and inconclusive findings are as useful as positive ones. It never sets a score.",
             json!({"candidate_id":id(),
                 "kind":{"type":"string","enum":["positive","negative","inconclusive","procedure"]},
-                "observation":text(600),"scope":text(300),"limitation":text(300),"next_test":text(300)}),
+                "observation":text(FINDING_OBSERVATION_MAX),
+                "scope":text(FINDING_FIELD_MAX),
+                "limitation":text(FINDING_FIELD_MAX),
+                "next_test":text(FINDING_FIELD_MAX)}),
             json!([
                 "candidate_id",
                 "kind",
@@ -399,10 +405,10 @@ pub(crate) fn parse_tool(name: &str, args: Value) -> Result<MemoryOp> {
                     "positive" | "negative" | "inconclusive" | "procedure"
                 )
                 || ![
-                    (&a.observation, 600),
-                    (&a.scope, 300),
-                    (&a.limitation, 300),
-                    (&a.next_test, 300),
+                    (&a.observation, FINDING_OBSERVATION_MAX),
+                    (&a.scope, FINDING_FIELD_MAX),
+                    (&a.limitation, FINDING_FIELD_MAX),
+                    (&a.next_test, FINDING_FIELD_MAX),
                 ]
                 .iter()
                 .all(|(text, max)| text_ok(text, *max))

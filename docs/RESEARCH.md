@@ -48,7 +48,8 @@ Each step performs one durable transition:
 7. Stop the night cleanly on `goal_achieved` (every ready arena sets a new Explore peak), `goal_turns_idle` (two consecutive turns without a new scored Explore result or validation claim), `arena_quota_spent`, or daily budget limits.
 
 A repeat of the same `(arena, source_sha256, params_sha256)` on the same partition and evaluator returns the cached score with `repeat: true`.
-A behavioral duplicate restores the arena quota.
+A behavioral duplicate or failed Explore run restores the arena quota.
+Deterministic strategy failures (including Luau worker wall-clock timeouts such as `archive_bars_strategy_worker_timeout`) record state `invalid` so repeated identical submissions fail fast without re-running the worker.
 Model outages back off exponentially from 10 minutes up to 2 hours (`research_model_unavailable`).
 An idle night with zero trials queues one `research_night_idle` alert.
 Two consecutive eligible nights without progress queue one `research_loop_stall` alert.
@@ -199,7 +200,7 @@ See [STRATEGY.md](STRATEGY.md#18-shipped-fallback-strategies) for the full list.
 
 - Use the coordinator lease before reserving evaluations.
 - Use `authorize_validate` to issue a code-only `TierGrant` before reading validation data.
-- Recompute correlation families with `cluster_ledger` and apply `Gates::alpha` (`validate_alpha / look_budget`) to weekly bootstrap checks.
+- Recompute correlation families with `cluster_ledger`, compute DSR dispersion from Explore trials that passed `clean()` (capped at the zero-edge null sampling SE `1 / sqrt(T - 1)`), and apply `Gates::alpha` (`validate_alpha / look_budget`) to weekly bootstrap checks.
 - Pin `nifty_options_minute_2017` inside each options arena's `release_refs` before running Validate.
 - Replay ordered forward rows through `forward_test` and report `statistically_confirmed` separately from probation.
 - Formal state-machine invariants live in [verification/research/README.md](../verification/research/README.md).

@@ -624,6 +624,7 @@ pub(crate) fn evaluate(
                 &reason,
                 x.now,
             )?;
+            count(arenas, night, &["explore", a.arena.as_str()], -1, x.now)?;
             return Err(reason.into());
         }
     };
@@ -657,7 +658,13 @@ pub(crate) fn evaluate(
             duplicate = Some(other.clone());
         }
         series.push((other.candidate_id, returns));
-        sharpes.extend(other.sharpe);
+        if other
+            .reason
+            .as_deref()
+            .is_some_and(nivra_core::research::is_clean_gate_reason)
+        {
+            sharpes.extend(other.sharpe);
+        }
     }
     if let Some(duplicate) = duplicate {
         arenas.discard_duplicate_evaluation(&grant, duplicate.candidate_id, x.now)?;
@@ -758,9 +765,189 @@ pub(crate) fn evaluate(
     Ok(answer)
 }
 
+/// Re-score an already frozen candidate on its arena's active partition as a
+/// root baseline (used after a partition roll or gate recalibration so the
+/// candidate goes through the genuine Explore gate before validation).
+pub(crate) fn re_explore_candidate(
+    x: &Ctx<'_>,
+    store: &mut Store,
+    arenas: &mut ArenaStore,
+    generation: i64,
+    night: NaiveDate,
+    candidate_id: i64,
+) -> Result<Value> {
+    let candidate = arenas.candidate(candidate_id)?.ok_or("candidate_unknown")?;
+    let arena = candidate.arena;
+    let s = x.settings.arena(arena);
+    if !s.enabled {
+        return Err("arena_disabled".into());
+    }
+    let partition = arenas.active_partition(arena)?.ok_or("partition_missing")?;
+    let engine = x.runner.engine_sha256(arena);
+    let key = EvaluationKey {
+        candidate_id,
+        partition_id: partition.id,
+        engine_sha256: &engine,
+        lease_generation: generation,
+    };
+    if let Some(done) = arenas.evaluation(candidate_id, partition.id, Tier::Explore)?
+        && done.engine_sha256 == engine
+        && done.state == "scored"
+    {
+        return repeat_report(x, arenas, &partition, key, &done);
+    }
+    let source = String::from_utf8(store.object(&candidate.source_sha256)?)
+        .map_err(|_| "research_source_unreadable")?;
+    let params: Value = serde_json::from_slice(&store.object(&candidate.params_sha256)?)?;
+    let grant = TierGrant::explore(key);
+    let evaluation = arenas.reserve_evaluation(&grant, x.now)?;
+    let gates = x.settings.gates_for(arena);
+    let ran = match x.runner.run(
+        x.c,
+        x.cfg,
+        &Run {
+            arena,
+            tier: Tier::Explore,
+            spec: &partition.spec,
+            settings: &s,
+            gates: &gates,
+            source: &source,
+            params: &params,
+        },
+        x.stop,
+    ) {
+        Ok(ran) => ran,
+        Err(error) => {
+            let reason = crate::runtime::harness::failure_reason(error.as_ref());
+            arenas.finish_unscored(
+                evaluation,
+                generation,
+                unscored_state(&reason),
+                &reason,
+                x.now,
+            )?;
+            return Err(reason.into());
+        }
+    };
+    let others = arenas
+        .scored(partition.id, Tier::Explore)?
+        .into_iter()
+        .filter(|e| e.engine_sha256 == engine)
+        .collect::<Vec<_>>();
+    let candidate_returns = ran.evidence.daily_returns();
+    let candidate_sharpe = ran.evidence.sharpe();
+    let candidate_net = ran
+        .evidence
+        .scenario(SpreadScenario::Normal)
+        .map_or(Amount::ZERO, |s| s.net_pnl);
+    let mut series = Vec::with_capacity(others.len() + 1);
+    let mut sharpes = Vec::new();
+    for other in &others {
+        let returns = stored_daily_returns(other.evidence_blob.as_deref())?;
+        series.push((other.candidate_id, returns));
+        if other
+            .reason
+            .as_deref()
+            .is_some_and(nivra_core::research::is_clean_gate_reason)
+        {
+            sharpes.extend(other.sharpe);
+        }
+    }
+    series.push((candidate_id, candidate_returns));
+    sharpes.extend(candidate_sharpe);
+    let groups = cluster_returns(&series, CORRELATION_THRESHOLD);
+    let (lifetime, prior) = arenas.arena_ledger(arena)?;
+    let ledger = Ledger::clustered(lifetime, prior, &groups, sharpes);
+    let group = groups
+        .iter()
+        .find(|g| g.contains(&candidate_id))
+        .cloned()
+        .unwrap_or_default();
+    let mut result = explore_gate(&ran.evidence, None, None, &ledger, &gates);
+    let members: Vec<&Vec<(NaiveDate, f64)>> = series
+        .iter()
+        .filter(|(id, _)| group.contains(id))
+        .map(|(_, s)| s)
+        .collect();
+    let pbo = (members.len() >= 8)
+        .then(|| blocks(&members, 8).and_then(|b| pbo_cscv(&b)))
+        .flatten();
+    if pbo.is_some_and(|p| p > 0.5) {
+        let mut diagnostics = match result.diagnostics {
+            Value::Object(map) => map,
+            Value::Null => serde_json::Map::new(),
+            other => {
+                let mut map = serde_json::Map::new();
+                map.insert("underlying".into(), other);
+                map
+            }
+        };
+        diagnostics.insert("pbo".into(), json!(pbo));
+        result = GateResult {
+            passed: false,
+            reason: "family_closed_pbo",
+            diagnostics: Value::Object(diagnostics),
+        };
+    }
+    let body = blob(store, &ran)?;
+    let passed = result.passed;
+    let reason = result.reason;
+    let gate = std::mem::take(&mut result.diagnostics);
+    arenas.score_evaluation(
+        &grant,
+        &Score {
+            net_pnl: candidate_net,
+            sharpe: candidate_sharpe,
+            max_drawdown_bps: ran.evidence.max_drawdown_bps,
+            trades: ran.evidence.trades,
+            evidence_blob: &body.to_string(),
+            result: &result,
+        },
+        x.now,
+    )?;
+    arenas.cluster_ledger(key, &series, x.now)?;
+    event(
+        arenas,
+        ResearchEvent {
+            night_id: Some(night),
+            arena: Some(arena),
+            entity_kind: "candidate",
+            entity_id: &candidate_id.to_string(),
+            event_kind: "explore_scored",
+            reason: Some(reason),
+            body: None,
+            at_ms: x.now,
+        },
+    );
+    let summary = compact_summary(&ran.summary, ran.evidence.failures);
+    let mut answer = report(
+        x,
+        arenas,
+        &partition,
+        &ReportInput {
+            key,
+            evidence: &ran.evidence,
+            summary,
+            passed,
+            reason,
+            diagnostics: json!({"gate":gate,"pbo":pbo,"engine":ran.diagnostics,
+                "n":ledger.lifetime_trials,"n_eff":ledger.effective_trials}),
+        },
+    )?;
+    answer["repeat"] = json!(false);
+    Ok(answer)
+}
+
 /// A run that failed on infrastructure may run again; one the strategy broke
-/// is final.
+/// (including deterministic Luau sandbox timeouts) is final so repeated calls
+/// fail fast without burning compute or quota.
 fn unscored_state(reason: &str) -> &'static str {
+    if reason.starts_with("archive_bars_strategy_")
+        || reason.starts_with("minute_replay_strategy_")
+        || reason.starts_with("option_backtest_strategy_")
+    {
+        return "invalid";
+    }
     let retryable = reason == "decision_preempted"
         || reason == "research_compute_busy"
         || reason.starts_with("archive_")
@@ -1294,6 +1481,9 @@ mod tests {
             run: &Run<'_>,
             _: &dyn Fn() -> bool,
         ) -> Result<Ran> {
+            if let Some(code) = run.params["fail_code"].as_str() {
+                return Err(code.to_owned().into());
+            }
             let base = run.params["base"].as_i64().unwrap_or(40);
             let pattern = run.params["pattern"].as_i64().unwrap_or(0);
             let (from, days) = match run.tier {
@@ -1620,12 +1810,94 @@ mod tests {
             (repeat["repeat"].clone(), repeat["candidate_id"].as_i64()),
             (json!(true), Some(candidate))
         );
-        let mut arenas = autoresearch::open_arena(&c)?;
+        let arenas = autoresearch::open_arena(&c)?;
         assert_eq!(arenas.arena_ledger(ArenaId::OptionsOpen)?.0, 2);
+        drop(arenas);
+
+        // Deterministic strategy timeouts are final ("invalid") and refund the
+        // daily Explore quota; transient host errors stay retryable ("failed")
+        // and also refund quota.
+        assert_eq!(
+            unscored_state("archive_bars_strategy_worker_timeout"),
+            "invalid"
+        );
+        assert_eq!(unscored_state("archive_bars_wall_budget"), "failed");
+        let before_timeout = autoresearch::open_arena(&c)?
+            .day(g.night)?
+            .unwrap()
+            .counters["explore"]["options:open"]
+            .as_i64()
+            .unwrap_or(0);
+        let timeout_err = evaluate(
+            json!({"fail_code": "archive_bars_strategy_worker_timeout", "tag": "t1"}),
+            now + 5,
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(timeout_err, "archive_bars_strategy_worker_timeout");
+        assert_eq!(
+            autoresearch::open_arena(&c)?
+                .day(g.night)?
+                .unwrap()
+                .counters["explore"]["options:open"]
+                .as_i64()
+                .unwrap_or(0),
+            before_timeout,
+            "timeout must refund quota"
+        );
+        // Resubmitting the identical timing-out candidate fails fast from its
+        // recorded "invalid" state without consuming quota.
+        let retry_err = evaluate(
+            json!({"fail_code": "archive_bars_strategy_worker_timeout", "tag": "t1"}),
+            now + 6,
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(retry_err, "archive_bars_strategy_worker_timeout");
+        assert_eq!(
+            autoresearch::open_arena(&c)?
+                .day(g.night)?
+                .unwrap()
+                .counters["explore"]["options:open"]
+                .as_i64()
+                .unwrap_or(0),
+            before_timeout
+        );
+        let host_err = evaluate(
+            json!({"fail_code": "archive_bars_wall_budget", "tag": "t2"}),
+            now + 7,
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(host_err, "archive_bars_wall_budget");
+        assert_eq!(
+            autoresearch::open_arena(&c)?
+                .day(g.night)?
+                .unwrap()
+                .counters["explore"]["options:open"]
+                .as_i64()
+                .unwrap_or(0),
+            before_timeout,
+            "host failure must refund quota"
+        );
+        // Pre-clean rejected runs (e.g. negative-PnL scenario_failed) must stay
+        // out of DSR's comparable_trials dispersion pool.
+        let broken = evaluate(json!({"base": -40, "pattern": 2}), now + 8)?;
+        assert_eq!(broken["reason"], "scenario_failed");
+        let clean_next = evaluate(json!({"base": 55, "pattern": 3}), now + 9)?;
+        let clean_comp = clean_next["diagnostics"]["gate"]["comparable_trials"]
+            .as_u64()
+            .unwrap();
+        let mut arenas = autoresearch::open_arena(&c)?;
+        let partition = arenas.active_partition(ArenaId::OptionsOpen)?.unwrap();
+        let scored_total = arenas.scored(partition.id, Tier::Explore)?.len() as u64;
+        assert!(
+            clean_comp < scored_total,
+            "scenario_failed trial must not enter comparable_trials ({clean_comp} vs {scored_total})"
+        );
 
         // Seed a PBO-closed family on the active partition and read it through
         // goal_status.
-        let partition = arenas.active_partition(ArenaId::OptionsOpen)?.unwrap();
         let engine = Fake.engine_sha256(ArenaId::OptionsOpen);
         let closed_id = arenas.freeze_candidate(&Candidate {
             arena: ArenaId::OptionsOpen,

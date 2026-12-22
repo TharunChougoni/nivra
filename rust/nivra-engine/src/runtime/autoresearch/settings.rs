@@ -176,7 +176,7 @@ impl ArenaSettings {
                 _ => date(2021, 5, 24),
             },
             validate_months: if arena == ArenaId::CashIntraday { 2 } else { 6 },
-            look_budget: 30,
+            look_budget: 4,
             roll_months: 3,
             forward_capacity: 6,
             // Recorded top-50 NSE cash quotes show a ~2.2 bps full spread

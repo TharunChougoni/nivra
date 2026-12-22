@@ -161,8 +161,14 @@ function usageFields(usage: { input: number; output: number; cacheRead: number; 
   return { input: usage.input, output: usage.output, cache_read: usage.cacheRead, cache_write: usage.cacheWrite, cost_usd: usage.cost.total };
 }
 
+interface AgentsFile {
+  path: string;
+  content: string;
+}
+
 function resourceLoader(
   systemPrompt: string,
+  agentsFiles: AgentsFile[],
   skillsState: { current: LoadedLaneSkills },
   reloadSkills: () => LoadedLaneSkills,
 ): ResourceLoader {
@@ -171,7 +177,7 @@ function resourceLoader(
     getSkills: () => ({ skills: skillsState.current.skills, diagnostics: skillsState.current.diagnostics }),
     getPrompts: () => ({ prompts: [], diagnostics: [] }),
     getThemes: () => ({ themes: [], diagnostics: [] }),
-    getAgentsFiles: () => ({ agentsFiles: [] }),
+    getAgentsFiles: () => ({ agentsFiles }),
     getSystemPrompt: () => systemPrompt,
     getSystemPromptSource: () => undefined,
     getAppendSystemPrompt: () => [],
@@ -262,7 +268,23 @@ export class LaneAgent {
     this.options.send(message);
   }
 
-  private prompt(lane: Lane): { text: string; sha256: string } {
+  private agentsFiles(lane: Lane, cwd: string | undefined): AgentsFile[] {
+    if (lane !== "research") return [];
+    const candidates = [join(this.options.promptsDir, "AGENTS.md")];
+    if (cwd) {
+      const local = join(cwd, "AGENTS.md");
+      if (!candidates.includes(local)) candidates.push(local);
+    }
+    const files: AgentsFile[] = [];
+    for (const file of candidates) {
+      if (!existsSync(file)) continue;
+      const content = readFileSync(file, "utf8").trim();
+      if (content.length > 0) files.push({ path: file, content });
+    }
+    return files;
+  }
+
+  private prompt(lane: Lane, cwd?: string): { text: string; agentsFiles: AgentsFile[]; sha256: string } {
     const sections = [readFileSync(join(this.options.promptsDir, `${lane}.md`), "utf8").trim()];
     const tasksDir = join(this.options.promptsDir, "tasks");
     const loaded: string[] = [];
@@ -278,7 +300,12 @@ export class LaneAgent {
       );
     }
     const text = `${sections.join("\n\n")}\n`;
-    return { text, sha256: createHash("sha256").update(text).digest("hex") };
+    const agentsFiles = this.agentsFiles(lane, cwd);
+    const hash = createHash("sha256").update(text);
+    for (const file of agentsFiles) {
+      hash.update("\0agents\0").update(file.path).update("\0").update(file.content);
+    }
+    return { text, agentsFiles, sha256: hash.digest("hex") };
   }
 
   private bridgeTool(spec: ToolSpec): ToolDefinition {
@@ -315,7 +342,7 @@ export class LaneAgent {
     turn: TurnRequest,
     model: Model<string>,
     fallback: Model<string> | undefined,
-    prompt: { text: string; sha256: string },
+    prompt: { text: string; agentsFiles: AgentsFile[]; sha256: string },
   ): Promise<LaneSession> {
     const key = toolsKey(turn);
     const current = this.sessions.get(turn.lane);
@@ -365,7 +392,7 @@ export class LaneAgent {
       model,
       thinkingLevel: turn.model.thinking ?? "medium",
       modelRuntime: this.options.runtime,
-      resourceLoader: resourceLoader(prompt.text, skillsState, reloadSkills),
+      resourceLoader: resourceLoader(prompt.text, prompt.agentsFiles, skillsState, reloadSkills),
       tools: [...native, ...turn.tools.map((tool) => tool.name)],
       customTools,
       sessionManager,
@@ -480,7 +507,7 @@ export class LaneAgent {
   private async runTurn(request: TurnRequest): Promise<void> {
     const prompt = (() => {
       try {
-        return this.prompt(request.lane);
+        return this.prompt(request.lane, request.native_tools?.cwd);
       } catch {
         return undefined;
       }

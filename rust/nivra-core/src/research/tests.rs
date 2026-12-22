@@ -178,11 +178,30 @@ fn exploration_requires_stress_paired_gain_and_available_deflation() {
         explore_gate(&ev, Some(&ev), Some(3), &l, &g).reason,
         "paired_folds_not_improved"
     );
+    // Dispersion is capped at the zero-edge null sampling SE 1/sqrt(T-1), so
+    // an extreme outlier trial cannot inflate the null above realistic edges,
+    // while a modest-Sharpe candidate still fails DSR under many trials.
+    let mut modest = evidence();
+    let modest_daily: Vec<_> = (0..84)
+        .map(|i| (day(i), money(if i % 4 == 0 { -9 } else { 4 })))
+        .collect();
+    modest.folds[0].daily_net_pnl = modest_daily.clone();
+    modest.folds[0].qualification_net_pnl = Some(money(63));
+    modest.daily = modest_daily;
     l.effective_trials = 0.;
-    assert_eq!(
-        explore_gate(&ev, None, None, &l, &g).reason,
-        "dsr_below_threshold"
+    let modest_gate = explore_gate(&modest, None, None, &l, &g);
+    assert_eq!(modest_gate.reason, "dsr_below_threshold");
+    let null_se = 1.0 / (83.0_f64).sqrt();
+    assert!(
+        modest_gate.diagnostics["dispersion"].as_f64().unwrap() <= null_se + 1e-12,
+        "dispersion must not exceed null sampling SE {null_se}"
     );
+    assert!(is_clean_gate_reason("passed"));
+    assert!(is_clean_gate_reason("dsr_below_threshold"));
+    assert!(is_clean_gate_reason("paired_folds_not_improved"));
+    assert!(!is_clean_gate_reason("scenario_failed"));
+    assert!(!is_clean_gate_reason("drawdown_exceeded"));
+    assert!(!is_clean_gate_reason("insufficient_activity"));
     ev.scenarios[1].1.net_pnl = Amount::ZERO;
     assert_eq!(
         explore_gate(&ev, None, None, &l, &g).reason,

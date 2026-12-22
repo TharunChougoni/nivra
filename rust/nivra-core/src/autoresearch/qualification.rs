@@ -215,11 +215,19 @@ pub fn deflated_sharpe(
         unavailable_reason: None,
         assumptions: "raw trial count treated as independent; serial dependence can distort the estimate",
     };
-    let dispersion = (variants.len() >= 2).then(|| {
+    let raw_dispersion = (variants.len() >= 2).then(|| {
         let n = variants.len() as f64;
         let mean = variants.iter().sum::<f64>() / n;
         (variants.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt()
     });
+    // Under the zero-edge null (H0: SR = 0), the sampling standard error of a
+    // daily Sharpe estimate over T dates is 1 / sqrt(T - 1). Cross-sectional
+    // spread wider than that comes from genuine skill heterogeneity or bad
+    // outliers, not null sampling noise, so cap empirical dispersion there.
+    let dispersion = match (moments, raw_dispersion) {
+        (Some(m), Some(d)) if m.dates >= 2 => Some(d.min(1.0 / ((m.dates - 1) as f64).sqrt())),
+        (_, d) => d,
+    };
     report.sharpe_dispersion = dispersion;
     report.unavailable_reason = if let Some(m) = moments {
         if m.dates < 60 {

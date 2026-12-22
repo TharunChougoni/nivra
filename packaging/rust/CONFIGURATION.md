@@ -540,7 +540,7 @@ review. The block is operational: it never enters the planner policy hash.
 | `arenas.<id>.release_refs` | `[]` | `[{"name", "manifest_sha256"}]` | Pinned research-history releases for the arena. Options validation requires `nifty_options_minute_2017` pinned here alongside the primary release |
 | `arenas.<id>.history_from` | `2016-01-01` (swing) / `2026-01-02` (intraday) / `2021-05-24` (options) | `YYYY-MM-DD` | Earliest date Explore may read (intraday requires one prior trading session for T-1 liquidity warmup) |
 | `arenas.<id>.validate_months` | `6` (`2` intraday) | 1 to 60 | Newest calendar months held out as the Validate block |
-| `arenas.<id>.look_budget` | `30` | 1 to 200 | Validate looks per partition. Exhaustion triggers a roll after another sealed session arrives |
+| `arenas.<id>.look_budget` | `4` | 1 to 200 | Validate looks per partition. Exhaustion triggers a roll after another sealed session arrives |
 | `arenas.<id>.roll_months` | `3` | 1 to 24 | Months of new sealed data that trigger an automatic partition roll |
 | `arenas.<id>.forward_capacity` | `6` | 1 to 20 | Concurrent versions forward-tested in this arena |
 | `arenas.<id>.spread_bps` | `1` (`cash_intraday`) / `10` (others) | 1 to 500 | Host per-side spread in bps; the stress scenario doubles it. Intraday cash uses 1 bps per side, matching the measured ~2.2 bps full spread of the top-50 NSE cash universe |

@@ -19,6 +19,7 @@ A desk turn never waits behind research.
 All lane and task prompts load fresh from disk on every turn. No compiled prompt strings remain.
 
 - Lane identity prompts: `agent/prompts/{desk,research,review}.md`.
+- Research behavioral instructions: `agent/prompts/AGENTS.md` (plus an optional workspace `AGENTS.md`), loaded via pi's `getAgentsFiles()` on `research` turns and reloaded live on disk edits.
 - Task playbooks: `agent/prompts/tasks/*.md` (including `pre_open.md`, `schedule.md`, `strategy_health_losing.md`, `after_close.md`, `seal.md`, `autoresearch_plan.md`, `autoresearch_goal.md`, `autoresearch_goal_continuing.md`, and `skill_review.md`).
 - Shipped skills: `agent/skills/*/SKILL.md` (`autoresearch`, `backtest-methodology`, `regime-check`, `strategy-abi`, `strategy-library`, `strategy-review`).
 - Learned skills: written to `skills-proposed/<name>/SKILL.md` and copied to `skills/` only after a `review` lane approval.

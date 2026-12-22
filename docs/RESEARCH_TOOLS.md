@@ -186,7 +186,7 @@ Read forward tests. Pass a strategy ID prefix or `null` for all:
 
 ### `finding_record`
 
-Record one immutable finding (`kind`: `positive`, `negative`, `inconclusive`, or `procedure`):
+Record one immutable finding (`kind`: `positive`, `negative`, `inconclusive`, or `procedure`; `observation` up to 1,200 chars, `scope`/`limitation`/`next_test` up to 600 chars):
 
 ```json
 {
