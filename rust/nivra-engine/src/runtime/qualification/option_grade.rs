@@ -36,17 +36,41 @@ pub(crate) fn replay(
     tape: &OptionTape,
     stop: &dyn Fn() -> bool,
 ) -> Result<[Amount; 2]> {
-    let master = tape.master.as_ref().ok_or("option_master_missing")?;
     let session = ExchangeDate::from_date(tape.session)?;
+    let masters: Vec<&nivra_store::market_archive::options::ContractMaster> =
+        if !tape.masters.is_empty() {
+            tape.masters.iter().map(|m| &m.master).collect()
+        } else if let Some(master) = &tape.master {
+            vec![master]
+        } else {
+            return Err("option_master_missing".into());
+        };
+    let future_master = masters.iter().rev().copied().find(|master| {
+        master
+            .contracts
+            .iter()
+            .any(|contract| contract.expiry > session)
+    });
+    let Some(master) = future_master else {
+        let saw_expiry_day = masters.iter().any(|master| {
+            master
+                .contracts
+                .iter()
+                .any(|contract| contract.expiry == session)
+        });
+        return Err(if saw_expiry_day {
+            "expiry_session"
+        } else {
+            "option_master_missing"
+        }
+        .into());
+    };
     let first = master
         .contracts
         .iter()
-        .filter(|c| c.expiry >= session)
+        .filter(|c| c.expiry > session)
         .min_by_key(|c| c.expiry)
         .ok_or("option_master_missing")?;
-    if first.expiry == session {
-        return Err("expiry_session".into());
-    }
     let catalog = OptionCatalog::try_new(
         session,
         &first.underlying_key,

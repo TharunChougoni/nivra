@@ -1,7 +1,7 @@
 # Strategy contract and execution
 
 Nivra runs one continuing account across three funded capital sleeves.
-The current execution scope covers long NSE cash equities, ETFs, and long Nifty weekly options.
+The current execution scope covers long NSE cash equities, ETFs, and long Nifty options (nearest future expiry, weekly or monthly).
 
 ## Three capital sleeves
 
@@ -12,7 +12,7 @@ Total book capital is the sum of the three sleeves in `paper.json`.
 | --- | --- | --- | --- | --- |
 | `cash_swing` | `cnc` | Daily-bar `archive_bars_luau_v1` rebalance plan | Open window 09:15–09:45 | `drawdown_bps` only (no daily loss limit) |
 | `cash_intraday` | `mis` | Action strategy `strategy_actions_luau_v1` on live quotes | Entry cutoff 15:05, square-off 15:15 | `loss_bps` and `drawdown_bps` |
-| `options` | `nrml` | Slot-bound `strategy_actions_luau_v1` on Nifty weekly options | `open` 09:20–10:30, `midday` 10:45–13:00, `afternoon` 13:15–14:55 | `loss_bps` and `drawdown_bps` |
+| `options` | `nrml` | Slot-bound `strategy_actions_luau_v1` on nearest future Nifty options | `open` 09:20–10:30, `midday` 10:45–13:00, `afternoon` 13:15–14:55 | `loss_bps` and `drawdown_bps` |
 
 ## Execution gate
 
@@ -49,15 +49,16 @@ Suspended keys never enter the universe or screening sockets.
 
 ## Nifty options
 
-The option gate admits only one active weekly Nifty expiry (Tuesday expiry; monthly expiry weeks roll to the following weekly).
-When the book is flat on expiry day (0-DTE), the shortlist rolls immediately to the next weekly expiry.
-When the book holds an expiring lot, the shortlist stays on today's expiry for exits and close settlement.
+The option gate admits the nearest strictly-future listed Nifty expiry (`expiry > session`), covering both weekly expiries (`weekly: true`) and month-end monthly expiries (`weekly: false`, including holiday-shifted expiries).
+When the book is flat on expiry day (0-DTE), the shortlist rolls immediately to the next listed expiry.
+When the book holds an expiring lot, the shortlist stays on today's expiry for exits and close settlement, then rolls automatically to the nearest future expiry as soon as the expiring lot closes.
+Intraday spot moves that approach the edge of the loaded strike window trigger an automatic catalog recenter (atomically replacing option instruments without leaking stale keys).
 
 Each option order must satisfy these checks:
 
 - Call (`CE`) or Put (`PE`) on the configured Nifty underlying.
 - Positive whole multiple of the contract lot size (65 units per Nifty lot from 2026).
-- Quantity at most the exchange freeze quantity (`130` units for current weekly Nifty contracts, else `option_freeze_quantity`).
+- Quantity at most the exchange freeze quantity (`1,755` units / 27 lots for Nifty contracts, else `option_freeze_quantity`).
 - Open with a buy and close with a sell against held units. No new buys on expiry day.
 
 At close on expiry day, remaining lots cash-settle against the last recorded underlying index point.

@@ -2,6 +2,35 @@
 use super::*;
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 
+/// True when `spot` has moved close enough to the edge of `loaded`'s strike
+/// ladder that the strategy's near-money strikes (`±STRIKES_NEAR`) risk losing
+/// buffer on one side.
+fn needs_strike_recenter(
+    loaded: &options::OptionUniverse,
+    spot: nivra_core::finance::Price,
+) -> bool {
+    let mut strikes: Vec<nivra_core::finance::Price> =
+        loaded.contracts.iter().map(|c| c.strike).collect();
+    strikes.sort();
+    strikes.dedup();
+    let buffer = options::strategy_view::STRIKES_NEAR + 2;
+    if strikes.len() < buffer * 2 + 1 {
+        return false;
+    }
+    let spot_val = spot.amount().to_f64();
+    let atm = strikes
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            (a.amount().to_f64() - spot_val)
+                .abs()
+                .total_cmp(&(b.amount().to_f64() - spot_val).abs())
+        })
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    atm < buffer || atm + buffer >= strikes.len()
+}
+
 pub(super) struct Preparation<T>(Receiver<std::result::Result<T, String>>);
 
 impl<T: Send + 'static> Preparation<T> {
@@ -220,8 +249,30 @@ impl Controller {
     pub(super) fn prepare_options(&mut self, t: Now) -> Result<()> {
         let Now { now, day, .. } = t;
         let c = &self.config;
+        let session_date = nivra_core::time::ExchangeDate::parse(&c.session.to_string())?;
+        // Run the expired-position resume guard independently of catalog
+        // preparation so an unsettled expired contract always halts the book.
+        if c.nifty_options.enabled
+            && !self.p.halted
+            && let Err(reason) = options::expiry::resume_guard(&self.p, session_date)
+        {
+            self.p.halted = true;
+            self.p.health = reason.to_string();
+            persist(
+                &mut self.db,
+                c,
+                &self.p,
+                millis(),
+                None,
+                None,
+                "option_expiry_guard",
+            )?;
+        }
         if let Some(result) = Preparation::take(&mut self.pending_options) {
             match result {
+                Ok(prepared) if prepared.session != session_date => {
+                    // Discard stale async preparation from a prior session.
+                }
                 Ok(prepared) => {
                     let catalog = prepared.catalog()?;
                     let instruments = prepared.instruments()?;
@@ -247,28 +298,19 @@ impl Controller {
                     }
                     self.p.options = Some(catalog);
                     self.p.fee_schedule = Some(c.fee_schedule()?);
-                    Arc::make_mut(&mut self.tradable).extend(instruments.iter().cloned());
+                    // Replace the option slice atomically instead of appending
+                    // so rolled or recentered catalogs never leak stale keys.
+                    let mut tradable = self
+                        .universe
+                        .as_ref()
+                        .map(|u| u.instruments.clone())
+                        .unwrap_or_default();
+                    tradable.extend(instruments.iter().cloned());
+                    self.tradable = Arc::new(tradable);
                     self.tradable_by_key = instrument_index(&self.tradable);
                     self.option_instruments = instruments;
                     self.option_status = prepared.dashboard_projection();
                     self.option_universe = Some(prepared);
-                    let session_date =
-                        nivra_core::time::ExchangeDate::parse(&c.session.to_string())?;
-                    if let Err(reason) = options::expiry::resume_guard(&self.p, session_date)
-                        && !self.p.halted
-                    {
-                        self.p.halted = true;
-                        self.p.health = reason.to_string();
-                        persist(
-                            &mut self.db,
-                            c,
-                            &self.p,
-                            millis(),
-                            None,
-                            None,
-                            "option_expiry_guard",
-                        )?;
-                    }
                 }
                 Err(reason) => {
                     if let Some(writer) = &self.archive {
@@ -278,27 +320,53 @@ impl Controller {
                             crate::runtime::market_archive::options::gap(&reason),
                         );
                     }
-                    self.option_status =
-                        serde_json::json!({"status":"unavailable","reason":reason});
+                    if self.option_universe.is_none() {
+                        self.option_status =
+                            serde_json::json!({"status":"unavailable","reason":reason});
+                    }
                 }
             }
         }
+        // Held-to-flat expiry-day rollover: if we kept today's expiry only to
+        // manage an expiring lot and that lot has now closed, drop the expiring
+        // catalog so we immediately rebuild onto the nearest future expiry.
+        if let Some(loaded) = &self.option_universe
+            && loaded.expiry == session_date
+        {
+            let still_holds_expiring = self.p.positions.keys().any(|key| {
+                options::is_option_key(key)
+                    && self
+                        .p
+                        .option_contract(key)
+                        .is_some_and(|contract| contract.expiry == session_date)
+            });
+            if !still_holds_expiring {
+                self.option_universe = None;
+                self.option_retry = 0;
+            }
+        }
+        let fresh_spot = options::spot_quote(&self.index_context, c, now);
+        let needs_recenter = self
+            .option_universe
+            .as_ref()
+            .zip(fresh_spot.as_ref())
+            .is_some_and(|(loaded, spot)| needs_strike_recenter(loaded, spot.price));
         if c.nifty_options.enabled
-            && self.option_universe.is_none()
+            && (self.option_universe.is_none() || needs_recenter)
             && self.pending_options.is_none()
             && self.universe.is_some()
             && day == c.session
             && now >= self.option_retry
         {
             self.option_retry = millis() + 15_000;
-            if let Some(spot) = options::spot_quote(&self.index_context, c, now) {
+            if let Some(spot) = fresh_spot {
                 let held = options::universe::HeldContracts::of(&self.p);
                 self.pending_options = Some(Preparation::spawn(
                     c,
                     self.events.notify(),
                     move |client, c| options::prepare(client, c, spot, now, &held),
                 )?);
-            } else {
+            } else if self.option_universe.is_none() {
                 self.option_status = serde_json::json!({
                     "status":"waiting_for_spot",
                     "reason":"option_spot_unavailable",

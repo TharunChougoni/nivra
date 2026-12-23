@@ -215,25 +215,14 @@ pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice>
         let running = if stood_down {
             None
         } else {
-            let reviewed = |name: &str| reference::action(name).filter(|r| r.is_reviewed());
+            let ranked = reference::ranked_options_fallbacks(
+                fallback,
+                policy.slot,
+                nivra_core::book::SlotSchedule::NSE,
+            );
             preferred
-                .and_then(reviewed)
-                .or_else(|| {
-                    let candidates: Vec<_> = fallback
-                        .iter()
-                        .filter_map(|name| reviewed(name.as_str()))
-                        .collect();
-                    if let Some(slot) = policy.slot {
-                        candidates
-                            .iter()
-                            .find(|r| r.slot_dedicated(slot))
-                            .or_else(|| candidates.iter().find(|r| r.slot_overlaps(slot)))
-                            .or_else(|| candidates.first())
-                            .cloned()
-                    } else {
-                        candidates.into_iter().next()
-                    }
-                })
+                .and_then(|name| ranked.iter().find(|r| r.name == name).cloned())
+                .or_else(|| ranked.into_iter().next())
                 .map(Running::Fallback)
         };
         return Ok(Choice {

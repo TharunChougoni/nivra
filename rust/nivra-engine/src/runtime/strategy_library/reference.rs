@@ -62,24 +62,69 @@ impl ReferenceAction {
         (first < last).then_some((first, last))
     }
 
+    /// Configured `stop_bps` declared in the reference's params, if any.
+    pub(crate) fn stop_bps(&self) -> Option<f64> {
+        let val = self.params.get("stop_bps")?;
+        val.as_f64()
+            .or_else(|| val.as_str().and_then(|s| s.parse().ok()))
+            .filter(|v| v.is_finite() && *v > 0.0)
+    }
+
     /// True when this reference's declared entry window fits inside `slot`
-    /// (dedicated to that options session slot rather than spanning all day).
-    pub(crate) fn slot_dedicated(&self, slot: SessionSlot) -> bool {
+    /// under `schedule` (dedicated to that options session slot rather than
+    /// spanning all day).
+    pub(crate) fn slot_dedicated(&self, slot: SessionSlot, schedule: SlotSchedule) -> bool {
         let Some((first, last)) = self.entry_window() else {
             return false;
         };
-        let window = SlotSchedule::NSE.window(slot);
+        let window = schedule.window(slot);
         first >= window.entry_from && last <= window.flatten_at
     }
 
     /// True when this reference's declared entry window overlaps `slot`'s entry
-    /// window (or when no entry window is declared).
-    pub(crate) fn slot_overlaps(&self, slot: SessionSlot) -> bool {
+    /// window under `schedule` (or when no entry window is declared).
+    pub(crate) fn slot_overlaps(&self, slot: SessionSlot, schedule: SlotSchedule) -> bool {
         let Some((first, last)) = self.entry_window() else {
             return true;
         };
-        let window = SlotSchedule::NSE.window(slot);
+        let window = schedule.window(slot);
         first < window.entry_until && last > window.entry_from
+    }
+}
+
+/// Rank configured options fallbacks for `slot` under `schedule`: dedicated
+/// slot strategies first, then other overlapping strategies, preserving
+/// configured order within each tier. Strategies whose entry window does not
+/// overlap `slot` are excluded (falling back to all reviewed options fallbacks
+/// only when none overlap `slot`).
+pub(crate) fn ranked_options_fallbacks(
+    fallback: &[String],
+    slot: Option<SessionSlot>,
+    schedule: SlotSchedule,
+) -> Vec<ReferenceAction> {
+    let reviewed: Vec<ReferenceAction> = fallback
+        .iter()
+        .filter_map(|name| {
+            action(name).filter(|r| r.sleeve == SleeveId::Options && r.is_reviewed())
+        })
+        .collect();
+    let Some(slot) = slot else {
+        return reviewed;
+    };
+    let mut dedicated = Vec::new();
+    let mut overlapping = Vec::new();
+    for r in &reviewed {
+        if r.slot_dedicated(slot, schedule) {
+            dedicated.push(r.clone());
+        } else if r.slot_overlaps(slot, schedule) {
+            overlapping.push(r.clone());
+        }
+    }
+    dedicated.extend(overlapping);
+    if dedicated.is_empty() {
+        reviewed
+    } else {
+        dedicated
     }
 }
 

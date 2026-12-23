@@ -311,7 +311,12 @@ fn candle_fills_spreads_and_rejections_on_a_synthetic_session() {
         BTreeMap::from([("action_strategy_buy_units".to_owned(), 2)])
     );
 
-    // Each session runs only its nearest usable expiry.
+    // Each session runs only its nearest strictly-future expiry (`expiry > session`),
+    // skipping same-day expiry rows that `PaperMandate::admit_option` refuses.
+    let same_day = OptionSessionRef {
+        session: day("2026-01-05"),
+        expiry: day("2026-01-05"),
+    };
     let near = OptionSessionRef {
         session: day("2026-01-05"),
         expiry: day("2026-01-08"),
@@ -320,7 +325,7 @@ fn candle_fills_spreads_and_rejections_on_a_synthetic_session() {
         expiry: day("2026-01-15"),
         ..near
     };
-    assert_eq!(nearest_expiries(&[far, near]), (vec![near], 1));
+    assert_eq!(nearest_expiries(&[same_day, far, near]), (vec![near], 2));
 
     // Flat runs omit spread_model provenance fields from JSON.
     let encoded = serde_json::to_value(&report).unwrap();

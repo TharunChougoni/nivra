@@ -459,6 +459,7 @@ fn e2e_options_strategy_worker_starts_isolated_from_cash_sleeve() {
                 contract_sha256: "a".repeat(64),
                 bod_sha256: "b".repeat(64),
             }),
+            masters: Vec::new(),
             polls: vec![
                 poll(t_loss - 1, "60", "60.05"),
                 poll(t_loss, "84", "84.05"),
@@ -783,7 +784,7 @@ fn e2e_options_universe_rolls_expiry_day_when_flat_and_keeps_held_expiry() {
             .unwrap()
             .timestamp_millis()
     };
-    let contract_row = |key: &str, symbol: &str, expiry: &str, kind: &str| {
+    let contract_row_w = |key: &str, symbol: &str, expiry: &str, kind: &str, weekly: Value| {
         json!({
             "segment": "NSE_FO",
             "exchange": "NSE",
@@ -798,10 +799,13 @@ fn e2e_options_universe_rolls_expiry_day_when_flat_and_keeps_held_expiry() {
             "minimum_lot": 65,
             "tick_size": 5,
             "freeze_quantity": 1755,
-            "weekly": true,
+            "weekly": weekly,
         })
     };
-    let bod_row = |key: &str, expiry: &str, kind: &str| {
+    let contract_row = |key: &str, symbol: &str, expiry: &str, kind: &str| {
+        contract_row_w(key, symbol, expiry, kind, json!(true))
+    };
+    let bod_row_w = |key: &str, expiry: &str, kind: &str, weekly: Value| {
         json!({
             "segment": "NSE_FO",
             "exchange": "NSE",
@@ -815,9 +819,10 @@ fn e2e_options_universe_rolls_expiry_day_when_flat_and_keeps_held_expiry() {
             "minimum_lot": 65,
             "tick_size": 5,
             "freeze_quantity": 1755,
-            "weekly": true,
+            "weekly": weekly,
         })
     };
+    let bod_row = |key: &str, expiry: &str, kind: &str| bod_row_w(key, expiry, kind, json!(true));
     let encode_bod = |rows: Value| -> Vec<u8> {
         let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
         gz.write_all(&serde_json::to_vec(&rows).unwrap()).unwrap();
@@ -883,23 +888,116 @@ fn e2e_options_universe_rolls_expiry_day_when_flat_and_keeps_held_expiry() {
     let kept_by_key = build(&c, spot.clone(), &contract_body, &bod, now, &held_key_only).unwrap();
     assert_eq!(kept_by_key.expiry.to_string(), "2026-12-15");
 
-    // 4. Flat when only today's expiry is listed falls back to `>= session`.
+    // 4. Flat when only today's expiry is listed fails closed (`option_expiry_past`)
+    //    because a flat book can never open an expiring contract.
     let only_today_body = json!({
         "status": "success",
         "data": [contract_row(today_key, "NIFTY 25000 CE 15 DEC 26", "2026-12-15", "CE")],
     })
     .to_string();
     let only_today_bod = encode_bod(json!([bod_row(today_key, "2026-12-15", "CE")]));
-    let fallback = build(
-        &c,
-        spot,
-        &only_today_body,
-        &only_today_bod,
-        now,
+    assert_eq!(
+        build(
+            &c,
+            spot.clone(),
+            &only_today_body,
+            &only_today_bod,
+            now,
+            &HeldContracts::default(),
+        )
+        .unwrap_err()
+        .to_string(),
+        "option_expiry_past"
+    );
+
+    // 5. Monthly expiry week (e.g. Dec 22 flat -> nearest listed expiry is Dec 29
+    //    monthly with `weekly: false`, NOT Jan 5 weekly 14 days out).
+    let mut c_month = c.clone();
+    c_month.session = "2026-12-22".parse().unwrap();
+    let dec22_now = chrono::DateTime::parse_from_rfc3339("2026-12-22T09:20:00+05:30")
+        .unwrap()
+        .timestamp_millis();
+    let dec22_spot = SpotQuote {
+        key: c_month.nifty_options.underlying_key.clone(),
+        price: Price::parse("25000.00").unwrap(),
+        source_at: dec22_now - 500,
+        received_at: dec22_now - 100,
+    };
+    let monthly_key = "NSE_FO|40003";
+    let far_weekly_key = "NSE_FO|40004";
+    let month_body = json!({
+        "status": "success",
+        "data": [
+            contract_row_w(monthly_key, "NIFTY 25000 CE 29 DEC 26", "2026-12-29", "CE", json!(false)),
+            contract_row_w(far_weekly_key, "NIFTY 25000 CE 05 JAN 27", "2027-01-05", "CE", json!(true)),
+        ],
+    })
+    .to_string();
+    let month_bod = encode_bod(json!([
+        bod_row_w(monthly_key, "2026-12-29", "CE", json!(false)),
+        bod_row_w(far_weekly_key, "2027-01-05", "CE", json!(true)),
+    ]));
+    let monthly = build(
+        &c_month,
+        dec22_spot.clone(),
+        &month_body,
+        &month_bod,
+        dec22_now,
         &HeldContracts::default(),
     )
     .unwrap();
-    assert_eq!(fallback.expiry.to_string(), "2026-12-15");
+    assert_eq!(monthly.expiry.to_string(), "2026-12-29");
+    assert!(!monthly.weekly);
+    assert_eq!(monthly.contracts[0].key, monthly_key);
+    assert!(!monthly.contracts[0].weekly);
+    // OptionEntryTerms admits the future monthly contract cleanly.
+    let monthly_catalog = monthly.catalog().unwrap();
+    assert!(
+        nivra_core::decision::OptionEntryTerms::capture(&monthly_catalog, monthly_key).is_some()
+    );
+
+    // 6. Contract vs BOD weekly mismatch refuses the contract instead of silently using it.
+    let mismatch_bod = encode_bod(json!([bod_row_w(
+        monthly_key,
+        "2026-12-29",
+        "CE",
+        json!(true)
+    ),]));
+    assert_eq!(
+        build(
+            &c_month,
+            dec22_spot.clone(),
+            &month_body,
+            &mismatch_bod,
+            dec22_now,
+            &HeldContracts::default(),
+        )
+        .unwrap_err()
+        .to_string(),
+        "option_universe_empty"
+    );
+
+    // 7. Missing/malformed `weekly` flag is rejected as `invalid_weekly`.
+    let bad_weekly_body = json!({
+        "status": "success",
+        "data": [
+            contract_row_w(monthly_key, "NIFTY 25000 CE 29 DEC 26", "2026-12-29", "CE", json!(null)),
+        ],
+    })
+    .to_string();
+    assert_eq!(
+        build(
+            &c_month,
+            dec22_spot,
+            &bad_weekly_body,
+            &month_bod,
+            dec22_now,
+            &HeldContracts::default(),
+        )
+        .unwrap_err()
+        .to_string(),
+        "option_contracts_empty"
+    );
 }
 
 #[test]

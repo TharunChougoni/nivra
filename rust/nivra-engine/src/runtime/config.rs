@@ -283,8 +283,9 @@ pub struct NiftyOptionSettings {
     /// Sanity check against the contract/BOD payload; never used to invent a lot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_lot_size: Option<u64>,
-    /// `current_week`, the only value, is the nearest weekly expiry that has
-    /// not passed: next week's from the day after an expiry.
+    /// `nearest_future`, the only value, selects the nearest listed future
+    /// Nifty expiry (`expiry > session`) across both weekly and monthly
+    /// expiries (keeping today's expiry only while an expiring lot is held).
     pub expiries: Vec<String>,
     /// Strikes kept on each side of spot.
     pub strike_window: u32,
@@ -298,7 +299,7 @@ impl Default for NiftyOptionSettings {
             underlying_key: "NSE_INDEX|Nifty 50".into(),
             underlying_symbol: "NIFTY".into(),
             expected_lot_size: Some(65),
-            expiries: vec!["current_week".into()],
+            expiries: vec!["nearest_future".into()],
             strike_window: 20,
             buy_only: true,
         }
@@ -324,7 +325,10 @@ impl NiftyOptionSettings {
             || !(1..=100).contains(&self.strike_window)
             || self.expiries.is_empty()
             || self.expiries.len() > 2
-            || self.expiries.iter().any(|expiry| expiry != "current_week")
+            || self
+                .expiries
+                .iter()
+                .any(|expiry| expiry != "nearest_future")
             || !self.buy_only
         {
             return Err("nifty_options_settings_invalid".into());

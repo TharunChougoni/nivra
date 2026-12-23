@@ -178,39 +178,77 @@ fn date(text: impl ToString) -> Result<NaiveDate> {
     Ok(text.to_string().parse()?)
 }
 
-/// Replay `request`'s version over its slot of `tape`'s session. A session
-/// that cannot judge it (no master, the expiry session, or no executable
-/// chain inside the entry window) runs nothing and says why.
-pub fn replay(tape: &OptionTape, request: &Request) -> Result<Replay> {
-    let policy = request.policy;
-    let mut out = Replay::empty(tape.session, policy.slot.slot);
-    let Some(master) = &tape.master else {
-        out.inconclusive = Some("option_master_missing");
-        return Ok(out);
-    };
+fn future_contracts(
+    master: &nivra_store::market_archive::options::ContractMaster,
+    session: NaiveDate,
+) -> Result<Option<(NaiveDate, BTreeMap<String, OptionContract>)>> {
     let mut expiry = None;
     for contract in &master.contracts {
         let day = date(contract.expiry)?;
-        if day >= tape.session && expiry.is_none_or(|kept| day < kept) {
+        if day > session && expiry.is_none_or(|kept| day < kept) {
             expiry = Some(day);
         }
     }
     let Some(expiry) = expiry else {
-        out.inconclusive = Some("option_master_missing");
-        return Ok(out);
+        return Ok(None);
     };
-    if expiry == tape.session {
-        out.inconclusive = Some("expiry_session");
-        return Ok(out);
-    }
-    let contracts: BTreeMap<String, OptionContract> = master
+    let contracts = master
         .contracts
         .iter()
         .filter(|c| date(c.expiry).is_ok_and(|day| day == expiry))
         .map(|c| (c.key.clone(), c.clone()))
         .collect();
+    Ok(Some((expiry, contracts)))
+}
+
+/// Replay `request`'s version over its slot of `tape`'s session. A session
+/// that cannot judge it (no master, only expiry-day masters, or no executable
+/// chain inside the entry window) runs nothing and says why.
+pub fn replay(tape: &OptionTape, request: &Request) -> Result<Replay> {
+    let policy = request.policy;
+    let mut out = Replay::empty(tape.session, policy.slot.slot);
+    // Collect recorded masters in chronological order (falling back to single
+    // `tape.master` for synthetic tapes that only populate `master`).
+    let timeline: Vec<(i64, &nivra_store::market_archive::options::ContractMaster)> =
+        if !tape.masters.is_empty() {
+            tape.masters.iter().map(|m| (m.at_ms, &m.master)).collect()
+        } else if let Some(master) = &tape.master {
+            vec![(i64::MIN, master)]
+        } else {
+            out.inconclusive = Some("option_master_missing");
+            return Ok(out);
+        };
+    let mut future_masters = Vec::new();
+    let mut saw_expiry_day = false;
+    for (at_ms, master) in &timeline {
+        if let Some((expiry, contracts)) = future_contracts(master, tape.session)? {
+            future_masters.push((*at_ms, expiry, contracts));
+        } else if master
+            .contracts
+            .iter()
+            .any(|c| date(c.expiry).is_ok_and(|day| day == tape.session))
+        {
+            saw_expiry_day = true;
+        }
+    }
+    if future_masters.is_empty() {
+        out.inconclusive = Some(if saw_expiry_day {
+            "expiry_session"
+        } else {
+            "option_master_missing"
+        });
+        return Ok(out);
+    }
+    let active_master = |at_ms: i64| -> &(i64, NaiveDate, BTreeMap<String, OptionContract>) {
+        future_masters
+            .iter()
+            .rev()
+            .find(|(m_at, _, _)| *m_at <= at_ms)
+            .unwrap_or(&future_masters[0])
+    };
     let window = policy.slot;
     let covered = tape.polls.iter().any(|poll| {
+        let (_, _, contracts) = active_master(poll.at_ms);
         !poll.held
             && poll.poll.spot.is_some()
             && (window.entry_from..window.entry_until).contains(&ist_minute(poll.at_ms))
@@ -226,16 +264,17 @@ pub fn replay(tape: &OptionTape, request: &Request) -> Result<Replay> {
         out.inconclusive = Some("option_tape_missing");
         return Ok(out);
     }
-    let mut strikes: Vec<Price> = contracts.values().map(|c| c.strike).collect();
+    let (_, initial_expiry, initial_contracts) = &future_masters[0];
+    let mut strikes: Vec<Price> = initial_contracts.values().map(|c| c.strike).collect();
     strikes.sort();
     strikes.dedup();
     let mut run = Run {
         request,
         session: ExchangeDate::from_date(tape.session)?,
-        contracts,
+        contracts: initial_contracts.clone(),
         strikes,
-        expiry,
-        days_to_expiry: (expiry - tape.session).num_days(),
+        expiry: *initial_expiry,
+        days_to_expiry: (*initial_expiry - tape.session).num_days(),
         script: Script::new(
             &request.strategy.source,
             &request.strategy.params.to_string(),
@@ -253,10 +292,31 @@ pub fn replay(tape: &OptionTape, request: &Request) -> Result<Replay> {
         peak: policy.opening,
         out,
     };
+    let mut active_master_at = future_masters[0].0;
     for poll in &tape.polls {
         let clock = ist_minute(poll.at_ms);
         if clock >= window.flatten_at && run.held.is_empty() {
             break;
+        }
+        let (m_at, m_expiry, m_contracts) = active_master(poll.at_ms);
+        if *m_at != active_master_at {
+            active_master_at = *m_at;
+            let mut next_contracts = m_contracts.clone();
+            // Retain any contract currently held so exits keep their identity.
+            for key in run.held.keys() {
+                if !next_contracts.contains_key(key)
+                    && let Some(existing) = run.contracts.get(key)
+                {
+                    next_contracts.insert(key.clone(), existing.clone());
+                }
+            }
+            let mut next_strikes: Vec<Price> = next_contracts.values().map(|c| c.strike).collect();
+            next_strikes.sort();
+            next_strikes.dedup();
+            run.contracts = next_contracts;
+            run.strikes = next_strikes;
+            run.expiry = *m_expiry;
+            run.days_to_expiry = (*m_expiry - tape.session).num_days();
         }
         for row in &poll.poll.rows {
             if !run.contracts.contains_key(row.instrument_key.as_str()) {

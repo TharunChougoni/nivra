@@ -52,24 +52,17 @@ pub(super) fn read(pass: &Pass<'_>, trigger: &str) -> Result<Option<Value>> {
             }
         }
     }
-    let fallback_names: Vec<&String> = if sleeve == SleeveId::Options
-        && let Some(slot) = slot
-    {
-        let overlapping: Vec<&String> = policy
-            .fallback
-            .iter()
-            .filter(|name| {
-                strategy_library::reference::action(name)
-                    .is_some_and(|reference| reference.slot_overlaps(slot))
-            })
-            .collect();
-        if overlapping.is_empty() {
-            policy.fallback.iter().collect()
-        } else {
-            overlapping
-        }
+    let fallback_names: Vec<String> = if sleeve == SleeveId::Options && slot.is_some() {
+        strategy_library::reference::ranked_options_fallbacks(
+            &policy.fallback,
+            slot,
+            c.sleeves.options.slot_schedule,
+        )
+        .into_iter()
+        .map(|r| r.name.to_owned())
+        .collect()
     } else {
-        policy.fallback.iter().collect()
+        policy.fallback.clone()
     };
     versions.extend(
         fallback_names
@@ -112,13 +105,22 @@ pub(super) fn read(pass: &Pass<'_>, trigger: &str) -> Result<Option<Value>> {
             .flatten()
             .find(|t| t["strategy_id"] == id.as_str())
             .cloned();
-        let entry_window = id
+        let reference = id
             .strip_prefix(strategy_library::reference::FALLBACK_PREFIX)
-            .and_then(strategy_library::reference::action)
-            .and_then(|reference| reference.entry_window())
+            .and_then(strategy_library::reference::action);
+        let entry_window = reference
+            .as_ref()
+            .and_then(strategy_library::reference::ReferenceAction::entry_window)
             .map(|(first, last)| json!([first, last]));
+        let stop_bps = reference
+            .as_ref()
+            .and_then(strategy_library::reference::ReferenceAction::stop_bps);
+        let slot_dedicated = slot
+            .zip(reference.as_ref())
+            .map(|(s, r)| r.slot_dedicated(s, c.sleeves.options.slot_schedule));
         cards.push(json!({
             "strategy_id": id, "rung": rung, "entry_window": entry_window,
+            "stop_bps": stop_bps, "slot_dedicated": slot_dedicated,
             "backtest": backtest, "holdout": holdout,
             "forward_test": test,
             "last_10": recent, "paper_net_to_date": paper, "same_regime": matched,

@@ -16,7 +16,7 @@ pub struct OptionEntryTerms {
 impl OptionEntryTerms {
     pub fn capture(catalog: &OptionCatalog, key: &str) -> Option<Self> {
         let contract = catalog.contract(key)?;
-        (contract.weekly && contract.expiry > catalog.session).then(|| Self {
+        (contract.expiry > catalog.session).then(|| Self {
             mandate: PaperMandate::NiftyOptionLong,
             session: catalog.session,
             contract: contract.clone(),

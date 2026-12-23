@@ -148,15 +148,27 @@ impl Coordinator {
                     })
                     .filter_map(|d| failed_in(&d.turn_id))
                     .collect();
-                let fallback = policy
-                    .fallback
-                    .iter()
-                    .map(|name| format!("fallback:{name}"))
-                    .find(|id| {
-                        Some(id.as_str()) != failed
-                            && !failed_today.contains(&id.as_str())
-                            && library.check_lane_choice(Some(id), &policy).is_ok()
-                    });
+                let fallback_ids: Vec<String> = if sleeve == SleeveId::Options && slot.is_some() {
+                    crate::runtime::strategy_library::reference::ranked_options_fallbacks(
+                        &policy.fallback,
+                        slot,
+                        c.sleeves.options.slot_schedule,
+                    )
+                    .into_iter()
+                    .map(|r| r.run_id())
+                    .collect()
+                } else {
+                    policy
+                        .fallback
+                        .iter()
+                        .map(|name| format!("fallback:{name}"))
+                        .collect()
+                };
+                let fallback = fallback_ids.into_iter().find(|id| {
+                    Some(id.as_str()) != failed
+                        && !failed_today.contains(&id.as_str())
+                        && library.check_lane_choice(Some(id), &policy).is_ok()
+                });
                 let (target, reason) = if failed.is_some() {
                     (fallback, "failing")
                 } else if incumbent.is_some()

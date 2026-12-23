@@ -1,11 +1,12 @@
-//! Bounded Nifty weekly option universe from the contract API plus a BOD join.
+//! Bounded Nifty option universe from the contract API plus a BOD join.
 //!
 //! This is deliberately not `wide::universe` and never streams the 41,220-row
 //! NSE_FO catalog into the cash builder: the contract API lists every Nifty
-//! contract, the nearest weekly expiry and the strike window bound that to
-//! roughly 40 strikes x CE/PE, and the BOD is streamed only to join the kept
-//! keys' lot, tick, freeze and weekly fields. Every joined identity is cross-checked; a
-//! disagreement refuses the row instead of inventing contract terms.
+//! contract, the nearest future expiry (weekly or monthly) and the strike
+//! window bound that to roughly 40 strikes x CE/PE, and the BOD is streamed
+//! only to join the kept keys' lot, tick, freeze and weekly fields. Every
+//! joined identity is cross-checked; a disagreement refuses the row instead of
+//! inventing contract terms.
 use super::*;
 use nivra_core::execution::Portfolio;
 use nivra_core::finance::{Amount, Price};
@@ -253,9 +254,9 @@ fn parse_contract_row(
     if minimum_lot.is_some_and(|minimum| minimum != lot_size) {
         return refuse(exclusions, "minimum_lot_mismatch");
     }
-    if row["weekly"] != true {
-        return refuse(exclusions, "not_weekly");
-    }
+    let Some(weekly) = row["weekly"].as_bool() else {
+        return refuse(exclusions, "invalid_weekly");
+    };
     Some(ContractRow {
         key: key.to_owned(),
         symbol: symbol.to_owned(),
@@ -266,7 +267,7 @@ fn parse_contract_row(
         tick_paise,
         freeze_quantity,
         minimum_lot,
-        weekly: true,
+        weekly,
     })
 }
 
@@ -376,7 +377,7 @@ fn join_contract(
         || bod["lot_size"].as_u64() != Some(row.lot_size)
         || number(&bod["tick_size"]) != Some(row.tick_paise)
         || whole(&bod["freeze_quantity"]) != Some(row.freeze_quantity)
-        || bod["weekly"] != true
+        || bod["weekly"].as_bool() != Some(row.weekly)
         || bod["minimum_lot"].as_u64() != row.minimum_lot
     {
         return refuse(exclusions, "bod_contract_mismatch");
@@ -481,9 +482,10 @@ pub(crate) fn build(
     }
     // The catalog holds one expiry: if the book still holds a contract expiring
     // today, keep today's expiry so exits and settlement have its catalog. When
-    // flat (or holding no expiring contract), roll to the next weekly expiry
-    // (`expiry > session`), falling back to `>= session` only if no future
-    // expiry is listed yet.
+    // flat (or holding no expiring contract), select the nearest strictly
+    // future expiry (`expiry > session`) across both weekly and monthly Nifty
+    // listings (NSE's last Tuesday of each month is monthly with `weekly: false`
+    // and has no separate weekly expiry).
     let holds_expiring_today = held
         .recorded
         .values()
@@ -503,13 +505,6 @@ pub(crate) fn build(
             .map(|row| row.expiry)
             .filter(|expiry| *expiry > session)
             .min()
-            .or_else(|| {
-                parsed
-                    .iter()
-                    .map(|row| row.expiry)
-                    .filter(|expiry| *expiry >= session)
-                    .min()
-            })
     }
     .ok_or("option_expiry_past")?;
     let listed = parsed.len();
@@ -576,6 +571,10 @@ pub(crate) fn build(
             "option_universe_empty".into()
         });
     }
+    let weekly = contracts[0].weekly;
+    if contracts.iter().any(|contract| contract.weekly != weekly) {
+        return Err("option_weekly_inconsistent".into());
+    }
     contracts.sort_by(|a, b| a.strike.cmp(&b.strike).then_with(|| a.key.cmp(&b.key)));
     Ok(OptionUniverse {
         session,
@@ -585,7 +584,7 @@ pub(crate) fn build(
         spot_source_at: spot.source_at,
         spot_received_at: spot.received_at,
         expiry,
-        weekly: true,
+        weekly,
         contracts,
         received_ms: now,
         contract_sha256: digest(contract_body.as_bytes()),
@@ -597,8 +596,8 @@ pub(crate) fn build(
 
 /// Read-only preparation: the contract API plus the session BOD join. Callers
 /// fail closed on any error; nothing is persisted here. The read names no
-/// expiry: `current_week` is the calendar week, which holds no Nifty weekly
-/// once Tuesday's has expired, so `build` picks the nearest one instead.
+/// expiry so `build` selects the nearest future listed expiry (weekly or
+/// monthly) across holiday shifts and month-end weeks.
 pub(crate) fn prepare(
     client: &data::Client,
     c: &Config,

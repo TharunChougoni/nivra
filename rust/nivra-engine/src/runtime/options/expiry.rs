@@ -59,7 +59,9 @@ pub(crate) fn settlement_observation(
     if source_at <= 0 || source_at > receipt || receipt <= 0 || receipt > now {
         return None;
     }
-    if ExchangeDate::from_date(local(receipt).date_naive()).ok()? != day {
+    if ExchangeDate::from_date(local(source_at).date_naive()).ok()? != day
+        || ExchangeDate::from_date(local(receipt).date_naive()).ok()? != day
+    {
         return None;
     }
     Some(SettlementObservation {

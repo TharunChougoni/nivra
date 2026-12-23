@@ -30,6 +30,14 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = "deny"
 
+[profile.dev]
+# Keep line numbers for backtraces without emitting full DWARF for every crate
+# and dependency, cutting dev link time and target/ bloat locally and in CI.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
 [profile.release]
 # Keep thin LTO, but allow parallel codegen. The paper bot is I/O-bound; the
 # small binary-size increase is not worth a multi-minute serial release build.

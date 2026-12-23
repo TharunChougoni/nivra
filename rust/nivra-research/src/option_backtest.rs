@@ -466,10 +466,13 @@ impl Request {
     }
 }
 
-/// Each session's nearest usable expiry, and how many farther ones it had.
+/// Each session's nearest future usable expiry (`expiry > session`), and how
+/// many other session-expiry rows (same-day expiry or farther expiries) were
+/// excluded. Matches live `PaperMandate::admit_option`, which never opens on
+/// expiry day and rolls flat books to the next listed expiry.
 pub fn nearest_expiries(refs: &[OptionSessionRef]) -> (Vec<OptionSessionRef>, usize) {
     let mut nearest: BTreeMap<NaiveDate, OptionSessionRef> = BTreeMap::new();
-    for r in refs.iter().filter(|r| r.expiry >= r.session) {
+    for r in refs.iter().filter(|r| r.expiry > r.session) {
         nearest
             .entry(r.session)
             .and_modify(|kept| {

@@ -163,13 +163,35 @@ pub fn option_coverage(db: &mut Client, session: NaiveDate) -> Result<OptionCove
     })
 }
 
-/// One session's recorded option tape: its newest contract master and every
-/// chain and held-lot poll, oldest first, each at its archive time.
+/// One session's recorded option tape: its contract masters (oldest first,
+/// plus the newest as `master`) and every chain and held-lot poll, oldest
+/// first, each at its archive time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OptionTape {
     pub session: NaiveDate,
     pub master: Option<ContractMaster>,
+    pub masters: Vec<TapeMaster>,
     pub polls: Vec<TapePoll>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TapeMaster {
+    pub at_ms: i64,
+    pub master: ContractMaster,
+}
+
+impl OptionTape {
+    /// Latest recorded contract master effective at `at_ms` (falling back to
+    /// the earliest recorded master or `self.master` when `masters` is empty).
+    pub fn master_at(&self, at_ms: i64) -> Option<&ContractMaster> {
+        self.masters
+            .iter()
+            .rev()
+            .find(|m| m.at_ms <= at_ms)
+            .or_else(|| self.masters.first())
+            .map(|m| &m.master)
+            .or(self.master.as_ref())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -185,14 +207,21 @@ pub fn option_tape(db: &mut Client, session: NaiveDate) -> Result<OptionTape> {
     let mut tx = db.build_transaction().read_only(true).start()?;
     tx.batch_execute("SET LOCAL statement_timeout = '60s'")?;
     let invalid = |_| "archive_option_evidence_invalid";
-    let master = tx
-        .query_opt(
-            "SELECT body FROM option_evidence WHERE session=$1 AND kind='master'
-             ORDER BY at_ms DESC LIMIT 1",
+    let masters = tx
+        .query(
+            "SELECT at_ms, body FROM option_evidence WHERE session=$1 AND kind='master'
+             ORDER BY at_ms ASC",
             &[&session],
         )?
-        .map(|row| serde_json::from_value::<ContractMaster>(row.get(0)).map_err(invalid))
-        .transpose()?;
+        .into_iter()
+        .map(|row| {
+            Ok(TapeMaster {
+                at_ms: row.get(0),
+                master: serde_json::from_value::<ContractMaster>(row.get(1)).map_err(invalid)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let master = masters.last().map(|m| m.master.clone());
     let polls = tx
         .query(
             "SELECT at_ms, kind, body FROM option_evidence
@@ -212,6 +241,7 @@ pub fn option_tape(db: &mut Client, session: NaiveDate) -> Result<OptionTape> {
     Ok(OptionTape {
         session,
         master,
+        masters,
         polls,
     })
 }

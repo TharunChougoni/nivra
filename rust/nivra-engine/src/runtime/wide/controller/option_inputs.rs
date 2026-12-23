@@ -268,12 +268,59 @@ impl Controller {
         };
         let rows = &view.chain.rows;
         let affordable = rows.iter().filter(|row| row.affordable_lots > 0).count();
+        let liquid = rows
+            .iter()
+            .filter(|row| {
+                row.depth_lots >= 1
+                    && row.round_trip_cost_bps <= 155.0
+                    && row.mid > 0.0
+                    && (row.ask_amount.to_f64() - row.bid_amount.to_f64()) / row.mid * 10_000.0
+                        <= 85.0
+            })
+            .count();
+        let equity = self
+            .p
+            .sleeve_equity(SleeveId::Options)
+            .map(|e| e.to_f64())
+            .unwrap_or(0.0);
+        let risk_budget = equity
+            * (self.config.sleeves.options.sizing.risk_per_trade_bps as f64 / 10_000.0)
+            * 0.95;
+        let stop_bps = self
+            .runs
+            .get(&SleeveId::Options)
+            .and_then(|run| run.active_stop_bps())
+            .unwrap_or(2400.0);
+        let slip_bps = self
+            .p
+            .costs
+            .as_ref()
+            .map_or(5.0, |costs| costs.slippage_bps.amount().to_f64());
+        let risk_affordable = rows
+            .iter()
+            .filter(|row| {
+                if row.affordable_lots == 0 || risk_budget <= 0.0 {
+                    return false;
+                }
+                let ask = row.ask_amount.to_f64();
+                let risk_frac = (stop_bps + 50.0 + row.round_trip_cost_bps + slip_bps) / 10_000.0;
+                (row.lot_size as f64) * ask * risk_frac <= risk_budget
+            })
+            .count();
+        let weekly = self.option_universe.as_ref().map(|u| u.weekly).or_else(|| {
+            self.p
+                .options
+                .as_ref()
+                .and_then(|c| c.contracts.values().next().map(|k| k.weekly))
+        });
         let reason = if view.chain.expiry_day {
             Some("option_expiry_day")
         } else if rows.is_empty() {
             Some("option_quotes_stale")
         } else if affordable == 0 {
             Some("option_lot_unaffordable")
+        } else if risk_affordable == 0 {
+            Some("option_risk_below_lot")
         } else {
             None
         };
@@ -289,8 +336,13 @@ impl Controller {
                 format!("{:02}:{:02}", bar.minute / 60, bar.minute % 60)
             }),
             "expiry": view.chain.expiry,
+            "weekly": weekly,
+            "days_to_expiry": view.chain.days_to_expiry,
+            "dte_above_7": view.chain.days_to_expiry > 7,
             "fresh_contracts": rows.len(),
             "affordable_contracts": affordable,
+            "liquid_contracts": liquid,
+            "risk_affordable_contracts": risk_affordable,
             "entries_today": view.entries_today,
         })
     }

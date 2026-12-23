@@ -482,6 +482,14 @@ impl StrategyRun {
         self.active.as_ref().map(|active| active.run_id.as_str())
     }
 
+    pub(in crate::runtime) fn active_stop_bps(&self) -> Option<f64> {
+        let params = self.active.as_ref()?.running.params();
+        let val = params.get("stop_bps")?;
+        val.as_f64()
+            .or_else(|| val.as_str().and_then(|s| s.parse().ok()))
+            .filter(|v| v.is_finite() && *v > 0.0)
+    }
+
     pub(in crate::runtime) fn screen(&self) -> Option<&Screen> {
         self.active.as_ref()?.screen.as_ref()
     }

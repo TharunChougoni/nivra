@@ -144,6 +144,7 @@ fn tape(
             contract_sha256: "c".repeat(64),
             bod_sha256: "d".repeat(64),
         }),
+        masters: Vec::new(),
         polls,
     }
 }
@@ -300,6 +301,23 @@ fn a_held_lot_flattens_at_slot_end_and_sessions_that_cannot_judge_say_why() {
 
     let expiry = run(&tape("2026-12-15", "2026-12-15", flat), 5_000, false);
     assert_eq!(expiry.inconclusive, Some("expiry_session"));
+    // Multi-master tape on expiry day: an early expiring master followed by a
+    // rolled future master replays on the future master instead of discarding
+    // the session as `expiry_session`.
+    let expiring_only = tape("2026-12-15", "2026-12-15", flat);
+    let mut rolled = tape("2026-12-15", "2026-12-22", flat);
+    rolled.masters = vec![
+        nivra_store::market_archive::options::TapeMaster {
+            at_ms: at("2026-12-15".parse().unwrap(), 555),
+            master: expiring_only.master.unwrap(),
+        },
+        nivra_store::market_archive::options::TapeMaster {
+            at_ms: at("2026-12-15".parse().unwrap(), 595),
+            master: rolled.master.clone().unwrap(),
+        },
+    ];
+    let rolled_replay = run(&rolled, 5_000, false);
+    assert_eq!(rolled_replay.inconclusive, None);
     let mut late = tape("2026-12-09", "2026-12-15", flat);
     late.polls.retain(|poll| ist_minute(poll.at_ms) >= 610);
     let missing = run(&late, 5_000, false);
