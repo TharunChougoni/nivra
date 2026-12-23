@@ -206,16 +206,20 @@ pub(super) fn apply_coverage(
                 .daily_volumes
                 .insert(row.key.clone(), (average, row.observed));
         }
-        if row.missing.is_empty() {
+        if row.missing.len() <= row.covered_empty + row.excluded {
             report.ready_instruments += 1;
-        } else {
+        }
+        if !row.missing.is_empty() {
             report.missing_sessions.insert(row.key, row.missing);
         }
     }
     report.missing_bars = report.required_bars - report.observed_bars;
     report.retryable_missing_bars =
         report.missing_bars - report.covered_empty_bars - report.excluded_bars;
-    report.status = if report.ready_instruments == report.instruments {
+    report.status = if report.ready_instruments == report.instruments
+        && report.retryable_missing_bars == 0
+        && report.observed_bars > 0
+    {
         CoverageStatus::Ready
     } else {
         CoverageStatus::Partial
@@ -384,6 +388,9 @@ pub(crate) fn apply_run_outcome(
                 } else {
                     None
                 };
+            }
+            if report.failure.is_some() && report.status == CoverageStatus::Ready {
+                report.status = CoverageStatus::Partial;
             }
             report.conflicting_instruments = pass.conflicts;
         }

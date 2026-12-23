@@ -849,6 +849,9 @@ pub(super) fn history_admitted(c: &Config, history_status: &serde_json::Value) -
             && history_status["ready_instruments"]
                 .as_u64()
                 .is_some_and(|n| n > 0)
+            && history_status["observed_bars"]
+                .as_u64()
+                .is_none_or(|n| n > 0)
             && matches!(history_status["status"].as_str(), Some("READY" | "PARTIAL")))
 }
 pub(super) fn readiness_snapshot(
@@ -901,7 +904,8 @@ pub(super) fn readiness_snapshot_for(
     let history_ready = history_matches && history["status"] == "READY";
     let history_partial = history_matches
         && history["status"] == "PARTIAL"
-        && history["ready_instruments"].as_u64().is_some_and(|n| n > 0);
+        && history["ready_instruments"].as_u64().is_some_and(|n| n > 0)
+        && history["observed_bars"].as_u64().is_none_or(|n| n > 0);
     let state = if lifecycle_blocked
         || models["status"] == "model_roles_blocked"
         || (history_matches && history["status"] == "BLOCKED")

@@ -269,3 +269,103 @@ fn e2e_universe_rank_worker_matches_inline_rank_coalesces_and_stops() {
         "no temporary file is left behind"
     );
 }
+
+#[test]
+fn e2e_history_coverage_reaches_ready_with_verified_empty_gaps_and_blocks_conflicts() {
+    use crate::runtime::history_download::Pass;
+    use crate::runtime::preparation::{
+        CoverageStatus, apply_coverage, apply_run_outcome, base_report,
+    };
+    use chrono::NaiveDate;
+    use nivra_store::market_archive::DailyCoverage;
+
+    let d1 = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+    let d2 = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+    let d3 = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
+    let target = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+
+    // 1. Recent IPO / thinly traded stock with verified covered_empty bars reaches READY
+    //    while keeping missing_bars and missing_sessions explicit.
+    let report = apply_coverage(
+        base_report(target, d3, 2, 6),
+        vec![
+            DailyCoverage {
+                key: "NSE_EQ|ESTABLISHED".into(),
+                observed: 3,
+                average_volume: Some(1_000_000.0),
+                covered_empty: 0,
+                excluded: 0,
+                missing: vec![],
+            },
+            DailyCoverage {
+                key: "NSE_EQ|RECENTIPO".into(),
+                observed: 1,
+                average_volume: Some(50_000.0),
+                covered_empty: 2,
+                excluded: 0,
+                missing: vec![d1, d2],
+            },
+        ],
+    );
+    assert_eq!(report.status, CoverageStatus::Ready);
+    assert_eq!(report.ready_instruments, 2);
+    assert_eq!(report.observed_bars, 4);
+    assert_eq!(report.missing_bars, 2);
+    assert_eq!(report.covered_empty_bars, 2);
+    assert_eq!(report.retryable_missing_bars, 0);
+    assert_eq!(
+        report.missing_sessions.get("NSE_EQ|RECENTIPO"),
+        Some(&vec![d1, d2])
+    );
+
+    // 2. An archive with zero genuine observed bars never claims Ready.
+    let empty = apply_coverage(
+        base_report(target, d3, 1, 3),
+        vec![DailyCoverage {
+            key: "NSE_EQ|NO_BARS".into(),
+            observed: 0,
+            average_volume: None,
+            covered_empty: 3,
+            excluded: 0,
+            missing: vec![d1, d2, d3],
+        }],
+    );
+    assert_eq!(empty.status, CoverageStatus::Partial);
+
+    // 3. A single retryable missing bar keeps the pass PARTIAL.
+    let partial = apply_coverage(
+        base_report(target, d3, 2, 6),
+        vec![
+            DailyCoverage {
+                key: "NSE_EQ|ESTABLISHED".into(),
+                observed: 3,
+                average_volume: Some(1_000_000.0),
+                covered_empty: 0,
+                excluded: 0,
+                missing: vec![],
+            },
+            DailyCoverage {
+                key: "NSE_EQ|CHOICEIN".into(),
+                observed: 1,
+                average_volume: Some(500_000.0),
+                covered_empty: 0,
+                excluded: 0,
+                missing: vec![d2, d3],
+            },
+        ],
+    );
+    assert_eq!(partial.status, CoverageStatus::Partial);
+    assert_eq!(partial.ready_instruments, 1);
+    assert_eq!(partial.retryable_missing_bars, 2);
+
+    // 4. A pass reporting a conflict/skipped failure is downgraded from Ready to Partial.
+    let mut pass = Pass::default();
+    pass.scale_conflicts.insert("NSE_EQ|CHOICEIN".into());
+    pass.conflicts.insert("NSE_EQ|CHOICEIN".into());
+    let conflicted = apply_run_outcome(report, Ok(pass));
+    assert_eq!(conflicted.status, CoverageStatus::Partial);
+    assert_eq!(
+        conflicted.failure.as_deref(),
+        Some("archive_candle_scale_conflicts:1")
+    );
+}

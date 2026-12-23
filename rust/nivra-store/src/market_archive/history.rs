@@ -65,7 +65,12 @@ pub struct CoveredDays {
 
 const EXCLUDED_DAY: &str = "c.status <> 'observed' AND (c.status = 'unavailable' OR
      (c.unavailable_ms IS NOT NULL AND (c.receipt_id IS NULL OR c.unavailable_ms > c.attempted_ms)))";
-const ANSWERED_EMPTY_DAY: &str = "status = 'empty' AND (last_bar IS NULL OR day < last_bar)";
+/// A daily `empty` receipt is answered when the instrument has no bar in the
+/// window, has a later observed bar, or was queried at/after 06:00 IST on the
+/// next calendar day (well after NSE EOD candles settle).
+const ANSWERED_EMPTY_DAY: &str = "status = 'empty' AND (last_bar IS NULL OR day < last_bar \
+    OR attempted_ms >= (extract(epoch FROM (((day + 1)::timestamp + interval '6 hours') \
+    AT TIME ZONE 'Asia/Kolkata')) * 1000)::bigint)";
 
 /// Days a download can skip. Daily answers may leave an incomplete tail.
 pub fn covered_days(
@@ -75,7 +80,7 @@ pub fn covered_days(
     let rows = db.query(
         &format!(
             "WITH evidence AS (
-           SELECT i.key, c.day, c.status,
+           SELECT i.key, c.day, c.status, c.attempted_ms,
                   ({EXCLUDED_DAY}) AS excluded,
                   max(c.day) FILTER (WHERE c.status = 'observed'
                                      AND ($5::date[] IS NULL OR c.day = ANY($5)))
@@ -135,7 +140,7 @@ pub fn daily_coverage(
 ) -> Result<Vec<DailyCoverage>> {
     let rows = db.query(
         &format!("WITH evidence AS (
-           SELECT requested.key, dates.day, b.volume, c.status,
+           SELECT requested.key, dates.day, b.volume, c.status, c.attempted_ms,
                   ({EXCLUDED_DAY}) AS excluded,
                   max(b.day) OVER (PARTITION BY requested.key) AS last_bar
            FROM unnest($1::text[]) AS requested(key)

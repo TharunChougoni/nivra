@@ -119,6 +119,7 @@ nivra archive import-nse-actions --config PAPER_JSON CF-CA-equities.csv \
 ```
 
 A daily write that breaks scale (> 35% same-direction open and close move without a matching recorded action) fails with `archive_candle_scale_conflict`.
+When a split or bonus is already recorded in `corporate_actions` and a provider restates pre-ex-date bars onto the post-action scale before they are archived, `write_candles` un-adjusts only those pre-ex-date bars back to the as-traded scale (keeping the raw provider response verbatim in `receipts`) if and only if doing so removes every scale break against archived neighbours and within the batch.
 Verify existing daily history against the `NoMixedScaleAccepted` rule (modeled in `verification/research/DailyScaleIntegrity.tla`) with:
 
 ```sh
@@ -144,6 +145,8 @@ Retention windows clamp to `ist_midnight_ms(previous_session)` so current and pr
 
 The feature store requires `daily_history_sessions` (default 21) daily bars per instrument.
 With `history_preparation_enabled: true`, the controller prepares missing bars before the open (08:00–09:10 IST) and reports `READY`, `PARTIAL`, or `BLOCKED`.
+A daily `empty` receipt is counted as covered (non-retryable) when the instrument has no bar in the window, has a later observed bar, or was queried at or after 06:00 IST on the following calendar day (after NSE EOD candles settle).
+Coverage reports `READY` once observed bars exist and zero retryable missing bars or pass failures remain, while keeping `missing_bars` and `missing_sessions` explicit for recent IPOs and zero-trade days.
 HTTP 429 stops the pass immediately and records a cooldown sidecar (at least 10 minutes, honoring `Retry-After`).
 
 Run manual checks or catch-up passes with:

@@ -361,15 +361,16 @@ const CANDLE_COLUMNS: &str =
 
 fn insert_bars(
     tx: &mut Transaction<'_>,
-    batch: &CandleBatch<'_>,
+    unit: CandleUnit,
+    bars: &[super::CandleBar],
     instrument_id: i32,
     receipt_id: i64,
 ) -> Result<()> {
-    let (table, time_column, minute_column) = match batch.unit {
+    let (table, time_column, minute_column) = match unit {
         CandleUnit::Daily => ("daily_bars", "day", ""),
         CandleUnit::Minute => ("minute_bars", "bar_ms", ", bar_ms"),
     };
-    let rows = Json(&batch.bars);
+    let rows = Json(bars);
     let inserted = tx.execute(
         &format!("INSERT INTO {table} (instrument_id, receipt_id, day, o, h, l, c, volume, oi{minute_column})
                   SELECT $1, $2, day, o, h, l, c, volume, oi{minute_column}
@@ -377,7 +378,7 @@ fn insert_bars(
                   ON CONFLICT (instrument_id, {time_column}) DO NOTHING"),
         &[&instrument_id, &receipt_id, &rows],
     )?;
-    if inserted == batch.bars.len() as u64 {
+    if inserted == bars.len() as u64 {
         return Ok(());
     }
     // Overlapping history windows may repeat a bar. Compare its values while
@@ -393,10 +394,8 @@ fn insert_bars(
             &[&instrument_id, &rows],
         )?
         .get(0);
-    if matches as usize != batch.bars.len() {
-        if batch.unit == CandleUnit::Daily
-            && super::scale::overlap_rescaled(tx, batch, instrument_id)?
-        {
+    if matches as usize != bars.len() {
+        if unit == CandleUnit::Daily && super::scale::overlap_rescaled(tx, bars, instrument_id)? {
             return Err(super::scale::SCALE_CONFLICT.into());
         }
         return Err("archive_candle_conflict".into());
@@ -446,7 +445,13 @@ fn insert_candles(tx: &mut Transaction<'_>, batch: &CandleBatch<'_>) -> Result<b
             &[&batch.instrument_key],
         )?
         .get(0);
-    insert_bars(tx, batch, instrument_id, receipt_id)?;
+    let prepared = if batch.unit == CandleUnit::Daily {
+        super::scale::prepare_daily_bars(tx, batch, instrument_id)?
+    } else {
+        None
+    };
+    let bars = prepared.as_deref().unwrap_or(batch.bars.as_slice());
+    insert_bars(tx, batch.unit, bars, instrument_id, receipt_id)?;
     if batch.unit == CandleUnit::Daily {
         super::scale::check_daily_write(tx, batch, instrument_id)?;
     }

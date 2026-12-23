@@ -6,10 +6,11 @@
 //! is refused when a bar it adds breaks scale with an archived neighbour, and
 //! the audit names every break already in the archive. The rule itself is
 //! [`nivra_core::corporate::scale_break`].
-use super::{CandleBatch, Client, Result};
+use super::{CandleBar, CandleBatch, Client, Result};
 use chrono::NaiveDate;
 use nivra_core::corporate::{
-    RecordedAction, ScaleBreak, SessionPrices, rescaled, scale_break, scale_breaks,
+    RecordedAction, Rule, ScaleBreak, SessionPrices, rescaled, scale_break, scale_breaks,
+    unadjust_paise, unadjust_volume,
 };
 use postgres::{GenericClient, Transaction, fallible_iterator::FallibleIterator};
 use serde::Serialize;
@@ -48,10 +49,10 @@ fn recorded<C: GenericClient>(db: &mut C, keys: &[&str]) -> Result<Vec<RecordedA
 /// caller has already found that some repeated bar differs.
 pub(super) fn overlap_rescaled(
     tx: &mut Transaction<'_>,
-    batch: &CandleBatch<'_>,
+    bars: &[CandleBar],
     instrument_id: i32,
 ) -> Result<bool> {
-    let days: Vec<NaiveDate> = batch.bars.iter().map(|bar| bar.day).collect();
+    let days: Vec<NaiveDate> = bars.iter().map(|bar| bar.day).collect();
     let archived: BTreeMap<NaiveDate, i64> = tx
         .query(
             "SELECT day, c FROM daily_bars WHERE instrument_id = $1 AND day = ANY($2)",
@@ -60,11 +61,122 @@ pub(super) fn overlap_rescaled(
         .into_iter()
         .map(|row| (row.get(0), row.get(1)))
         .collect();
-    Ok(batch.bars.iter().any(|bar| {
+    Ok(bars.iter().any(|bar| {
         archived
             .get(&bar.day)
             .is_some_and(|close| rescaled(*close, bar.c))
     }))
+}
+
+fn has_scale_break(
+    existing: &BTreeMap<NaiveDate, SessionPrices>,
+    bars: &[CandleBar],
+    actions: &[RecordedAction],
+) -> Result<bool> {
+    let mut combined = existing.clone();
+    for bar in bars {
+        combined.entry(bar.day).or_insert(SessionPrices {
+            day: bar.day,
+            open_paise: bar.o,
+            close_paise: bar.c,
+        });
+    }
+    let series: Vec<SessionPrices> = combined.into_values().collect();
+    for pair in series.windows(2) {
+        if scale_break(pair[0], pair[1], actions)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn unadjust_bars(bars: &[CandleBar], actions: &[RecordedAction]) -> Result<Vec<CandleBar>> {
+    bars.iter()
+        .map(|bar| {
+            Ok(CandleBar {
+                day: bar.day,
+                bar_ms: bar.bar_ms,
+                o: unadjust_paise(bar.o, bar.day, actions)?,
+                h: unadjust_paise(bar.h, bar.day, actions)?,
+                l: unadjust_paise(bar.l, bar.day, actions)?,
+                c: unadjust_paise(bar.c, bar.day, actions)?,
+                volume: unadjust_volume(bar.volume, bar.day, actions)?,
+                oi: bar.oi,
+            })
+        })
+        .collect()
+}
+
+/// If a daily batch arrives after a recorded split/bonus has taken effect and
+/// the provider has already retroactively restated pre-ex-date bars onto the
+/// post-action scale, un-adjust only those pre-ex-date bars back to the
+/// as-traded scale so `daily_bars` keeps one consistent pre/post ex-date scale
+/// and `daily_bars_adjusted` does not double-adjust them.
+///
+/// Only uses committed `corporate_actions` rows and only accepts the un-adjusted
+/// bars when the raw batch breaks scale and un-adjusting eliminates every scale
+/// break against archived neighbours and within the batch. The raw provider
+/// receipt stays verbatim in `receipts`.
+pub(super) fn prepare_daily_bars(
+    tx: &mut Transaction<'_>,
+    batch: &CandleBatch<'_>,
+    instrument_id: i32,
+) -> Result<Option<Vec<CandleBar>>> {
+    if batch.bars.is_empty() {
+        return Ok(None);
+    }
+    let actions = recorded(tx, &[&batch.instrument_key])?;
+    let cutoff = batch
+        .end
+        .max(nivra_core::time::ist_date(batch.receipt.received_ms));
+    let restating: Vec<RecordedAction> = actions
+        .iter()
+        .filter(|action| {
+            matches!(action.rule, Rule::Shares(_))
+                && action.ex_date <= cutoff
+                && batch.bars.iter().any(|bar| bar.day < action.ex_date)
+        })
+        .cloned()
+        .collect();
+    if restating.is_empty() {
+        return Ok(None);
+    }
+    let rows = tx.query(
+        "WITH bounds AS (
+             SELECT coalesce((SELECT max(day) FROM daily_bars
+                              WHERE instrument_id = $1 AND day < $2), $2) AS first,
+                    coalesce((SELECT min(day) FROM daily_bars
+                              WHERE instrument_id = $1 AND day > $3), $3) AS last
+         )
+         SELECT b.day, b.o, b.c
+         FROM daily_bars b CROSS JOIN bounds
+         WHERE b.instrument_id = $1 AND b.day BETWEEN bounds.first AND bounds.last
+         ORDER BY b.day",
+        &[&instrument_id, &batch.start, &batch.end],
+    )?;
+    let existing: BTreeMap<NaiveDate, SessionPrices> = rows
+        .iter()
+        .map(|row| {
+            let day: NaiveDate = row.get(0);
+            (
+                day,
+                SessionPrices {
+                    day,
+                    open_paise: row.get(1),
+                    close_paise: row.get(2),
+                },
+            )
+        })
+        .collect();
+    if !has_scale_break(&existing, &batch.bars, &actions)? {
+        return Ok(None);
+    }
+    if let Ok(unadjusted) = unadjust_bars(&batch.bars, &restating)
+        && !has_scale_break(&existing, &unadjusted, &actions)?
+    {
+        return Ok(Some(unadjusted));
+    }
+    Ok(None)
 }
 
 /// Refuse a daily write whose bars break scale with an archived neighbour or

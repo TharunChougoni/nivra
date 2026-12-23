@@ -229,6 +229,88 @@ pub fn adjust_paise(
     Ok(net)
 }
 
+/// Invert recorded share-ratio actions (`Split`, `Bonus`) whose `ex_date > day`
+/// on a provider-restated price, restoring it to the unadjusted scale traded on
+/// `day`. Cash dividends are ignored because providers do not rescale candle
+/// prices for ordinary dividends.
+pub fn unadjust_paise(
+    price_paise: i64,
+    day: NaiveDate,
+    actions: &[RecordedAction],
+) -> Result<i64, &'static str> {
+    if price_paise <= 0 {
+        return Err("corporate_action_price_invalid");
+    }
+    let (mut numerator, mut denominator) = (1i128, 1i128);
+    for action in actions {
+        if action.ex_date <= day {
+            continue;
+        }
+        if let Rule::Shares(ratio) = action.rule {
+            numerator = numerator
+                .checked_mul(i128::from(ratio.after))
+                .ok_or("corporate_action_adjustment_overflow")?;
+            denominator = denominator
+                .checked_mul(i128::from(ratio.before))
+                .ok_or("corporate_action_adjustment_overflow")?;
+        }
+    }
+    let scaled = i128::from(price_paise)
+        .checked_mul(numerator)
+        .ok_or("corporate_action_adjustment_overflow")?;
+    let unadjusted = i64::try_from(
+        scaled
+            .checked_add(denominator / 2)
+            .ok_or("corporate_action_adjustment_overflow")?
+            / denominator,
+    )
+    .map_err(|_| "corporate_action_adjustment_overflow")?;
+    if unadjusted <= 0 {
+        return Err("corporate_action_price_not_positive");
+    }
+    Ok(unadjusted)
+}
+
+/// Invert recorded share-ratio actions (`Split`, `Bonus`) whose `ex_date > day`
+/// on a provider-restated share volume, restoring it to the share count traded
+/// on `day`.
+pub fn unadjust_volume(
+    volume: i64,
+    day: NaiveDate,
+    actions: &[RecordedAction],
+) -> Result<i64, &'static str> {
+    if volume < 0 {
+        return Err("corporate_action_volume_invalid");
+    }
+    if volume == 0 {
+        return Ok(0);
+    }
+    let (mut numerator, mut denominator) = (1i128, 1i128);
+    for action in actions {
+        if action.ex_date <= day {
+            continue;
+        }
+        if let Rule::Shares(ratio) = action.rule {
+            numerator = numerator
+                .checked_mul(i128::from(ratio.before))
+                .ok_or("corporate_action_adjustment_overflow")?;
+            denominator = denominator
+                .checked_mul(i128::from(ratio.after))
+                .ok_or("corporate_action_adjustment_overflow")?;
+        }
+    }
+    let scaled = i128::from(volume)
+        .checked_mul(numerator)
+        .ok_or("corporate_action_adjustment_overflow")?;
+    i64::try_from(
+        scaled
+            .checked_add(denominator / 2)
+            .ok_or("corporate_action_adjustment_overflow")?
+            / denominator,
+    )
+    .map_err(|_| "corporate_action_adjustment_overflow")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,7 +349,50 @@ mod tests {
             ActionKind::Bonus,
             Rule::Shares(ShareRatio::new(1, 2).unwrap()),
         );
-        assert_eq!(adjust_paise(10_001, day("2026-02-09"), &[bonus]), Ok(5_001));
+        assert_eq!(
+            adjust_paise(10_001, day("2026-02-09"), std::slice::from_ref(&bonus)),
+            Ok(5_001)
+        );
+        // Un-adjusting restores a provider-restated pre-ex-date bar onto the
+        // as-traded scale while leaving post-ex-date bars and dividends alone.
+        assert_eq!(
+            unadjust_paise(38_660, day("2026-02-09"), &actions),
+            Ok(77_320)
+        );
+        assert_eq!(
+            unadjust_paise(39_075, day("2026-02-10"), &actions),
+            Ok(39_075)
+        );
+        assert_eq!(
+            unadjust_volume(2_590_538, day("2026-02-09"), std::slice::from_ref(&bonus)),
+            Ok(1_295_269)
+        );
+        assert_eq!(
+            unadjust_volume(2_219_374, day("2026-02-10"), &[bonus]),
+            Ok(2_219_374)
+        );
+        assert_eq!(unadjust_volume(0, day("2026-02-09"), &actions), Ok(0));
+        assert_eq!(
+            unadjust_paise(0, day("2026-02-09"), &actions),
+            Err("corporate_action_price_invalid")
+        );
+        assert_eq!(
+            unadjust_volume(-1, day("2026-02-09"), &actions),
+            Err("corporate_action_volume_invalid")
+        );
+        let pashupati = action(
+            "2026-11-12",
+            ActionKind::Bonus,
+            Rule::Shares(ShareRatio::new(2, 5).unwrap()),
+        );
+        assert_eq!(
+            unadjust_paise(3_524, day("2026-11-11"), std::slice::from_ref(&pashupati)),
+            Ok(8_810)
+        );
+        assert_eq!(
+            adjust_paise(8_810, day("2026-11-11"), &[pashupati]),
+            Ok(3_524)
+        );
         assert_eq!(
             AppliedActions::of(&actions),
             AppliedActions {

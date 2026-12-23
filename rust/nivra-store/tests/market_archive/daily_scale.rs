@@ -4,8 +4,9 @@ use super::isolated_database;
 use chrono::NaiveDate;
 use nivra_core::corporate::{ActionKind, ShareRatio};
 use nivra_store::market_archive::{
-    CandleBar, CandleBatch, CandleUnit, CorporateActionRow, Receipt, daily_bars,
-    daily_bars_adjusted, daily_scale_breaks, import_corporate_actions, init, write_candles,
+    CandleBar, CandleBatch, CandleUnit, CorporateActionRow, CoverageWindow, Receipt, covered_days,
+    daily_bars, daily_bars_adjusted, daily_coverage, daily_scale_breaks, import_corporate_actions,
+    init, write_candles,
 };
 use postgres::Client;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -204,5 +205,138 @@ pub(super) fn a_restated_download_never_joins_older_bars_on_another_scale() -> R
             (mixed.as_str(), day("2026-11-12")),
         ]
     );
+
+    // Provider pre-ex-date restatement (CHOICEIN 1:1 bonus on 2026-12-18):
+    // T-2 (12-16) was archived on the pre-bonus scale; overnight before ex-date
+    // T (12-18) Upstox retroactively halved T-1 (12-17) as well. Once NSE's real
+    // ex-date action (2026-12-18, 1:2) is recorded, writing 12-17..12-21 un-adjusts
+    // only 12-17 back to pre-bonus scale while keeping the raw receipt verbatim.
+    let choicein = format!("NSE_EQ|SYNTHETIC-CHOICEIN-{nonce}");
+    assert!(write(
+        &mut db,
+        &choicein,
+        &format!("choicein-old {nonce}"),
+        vec![bar("2026-12-16", 77_895, 78_985)],
+    )?);
+    // Without the recorded action, the restated batch is still refused.
+    let choicein_restated = || {
+        vec![
+            bar("2026-12-17", 39_710, 38_660),
+            bar("2026-12-18", 39_500, 39_075),
+            bar("2026-12-21", 38_990, 39_280),
+        ]
+    };
+    assert_eq!(
+        write(
+            &mut db,
+            &choicein,
+            &format!("choicein-no-action {nonce}"),
+            choicein_restated()
+        )
+        .unwrap_err()
+        .to_string(),
+        "archive_candle_scale_conflict"
+    );
+    // With NSE's true ex-date recorded, 12-17 is restored to pre-bonus scale (77_320)
+    // and daily_bars_adjusted returns a continuous post-bonus series.
+    import_corporate_actions(&mut db, &[bonus(&choicein, "2026-12-18")])?;
+    assert!(write(
+        &mut db,
+        &choicein,
+        &format!("choicein-after-action {nonce}"),
+        choicein_restated()
+    )?);
+    assert_eq!(
+        closes(&mut db, &choicein)?,
+        [
+            (day("2026-12-16"), 78_985),
+            (day("2026-12-17"), 77_320),
+            (day("2026-12-18"), 39_075),
+            (day("2026-12-21"), 39_280),
+        ]
+    );
+    let adjusted = daily_bars_adjusted(&mut db, &[&choicein], None, None)?;
+    assert_eq!(
+        adjusted
+            .bars
+            .iter()
+            .map(|b| (b.day, b.close_paise))
+            .collect::<Vec<_>>(),
+        [
+            (day("2026-12-16"), 39_493),
+            (day("2026-12-17"), 38_660),
+            (day("2026-12-18"), 39_075),
+            (day("2026-12-21"), 39_280),
+        ]
+    );
+
+    // Trailing empty daily coverage: a same-day pre-EOD empty receipt stays
+    // retryable, while a next-morning (>= day+1 06:00 IST) empty receipt is
+    // counted as covered_empty and skipped by covered_days.
+    let thin = format!("NSE_EQ|SYNTHETIC-THIN-{nonce}");
+    let d1 = day("2026-12-21");
+    let d2 = day("2026-12-22");
+    let same_day_ms = nivra_core::time::ist_midnight_ms(d2) + 16 * 3_600_000;
+    assert!(write_candles(
+        &mut db,
+        &CandleBatch {
+            receipt: Receipt::new(
+                same_day_ms - 10,
+                same_day_ms,
+                format!("thin-early {nonce}").as_bytes()
+            ),
+            instrument_key: thin.clone(),
+            unit: CandleUnit::Daily,
+            start: d1,
+            end: d2,
+            bars: vec![bar("2026-12-21", 10_000, 10_100)],
+        }
+    )?);
+    let early = daily_coverage(&mut db, &[&thin], &[d1, d2], true)?;
+    assert_eq!(
+        (
+            early[0].observed,
+            early[0].covered_empty,
+            early[0].missing.len()
+        ),
+        (1, 0, 1)
+    );
+    let next_morning_ms = nivra_core::time::ist_midnight_ms(day("2026-12-23")) + 8 * 3_600_000;
+    assert!(write_candles(
+        &mut db,
+        &CandleBatch {
+            receipt: Receipt::new(
+                next_morning_ms - 10,
+                next_morning_ms,
+                format!("thin-next-day {nonce}").as_bytes()
+            ),
+            instrument_key: thin.clone(),
+            unit: CandleUnit::Daily,
+            start: d2,
+            end: d2,
+            bars: Vec::new(),
+        }
+    )?);
+    let settled = daily_coverage(&mut db, &[&thin], &[d1, d2], true)?;
+    assert_eq!(
+        (
+            settled[0].observed,
+            settled[0].covered_empty,
+            settled[0].missing.len()
+        ),
+        (1, 1, 1)
+    );
+    let cov = covered_days(
+        &mut db,
+        &CoverageWindow {
+            keys: &[&thin],
+            unit: CandleUnit::Daily,
+            start: d1,
+            end: d2,
+            sessions: Some(&[d1, d2]),
+            skip_unavailable: true,
+        },
+    )?;
+    assert!(cov[&thin].answered.contains(&d2));
     Ok(())
 }

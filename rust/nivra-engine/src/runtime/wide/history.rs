@@ -118,7 +118,8 @@ impl HistoryAttempts {
         // keeps an attempt booked instead of parking the session.
         let retry_partial = report["failure"].is_string()
             || report["retryable_missing_bars"].as_u64() != Some(0)
-            || report["ready_instruments"].as_u64() == Some(0);
+            || report["ready_instruments"].as_u64() == Some(0)
+            || report["observed_bars"].as_u64() == Some(0);
         let delay = match report["status"].as_str() {
             Some("PARTIAL") if retry_partial => Some(c.history_preparation_retry_ms.max(0)),
             Some("FAILED") => Some(c.history_preparation_failed_retry_ms.max(1)),
