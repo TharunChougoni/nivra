@@ -1104,6 +1104,27 @@ mod tests {
         assert_eq!(report.reason.as_deref(), Some("agent_budget_exhausted"));
         let spent = open(&c)?.day_spend(night)?;
         assert_eq!((spent.calls, spent.usd_micros), (0, 0));
+
+        // An abandoned open turn that reserved the entire remaining night cap
+        // settles to its checkpointed actual usage on recovery instead of
+        // exhausting the night's budget.
+        let mut store = open(&c)?;
+        let limits = cfg.autoresearch.as_ref().unwrap().day_limits();
+        store.reserve_turn(
+            "turn:controller:dead:1:goal",
+            night,
+            limits.calls,
+            limits.usd_micros,
+            &limits,
+            now - 1_000,
+        )??;
+        store.checkpoint_turn("turn:controller:dead:1:goal", 9, 22_488)?;
+        drop(store);
+        let mut turns = ScriptedTurns::new(vec![Ok(ok_end("resumed after crash"))]);
+        let report = run_step(&c, &cfg, &mut turns, now + 1_000, true, night)?;
+        assert_eq!(report.state, "goal_step_finished", "{report:?}");
+        let spent = open(&c)?.day_spend(night)?;
+        assert_eq!((spent.calls, spent.usd_micros), (10, 32_488));
         Ok(())
     }
 

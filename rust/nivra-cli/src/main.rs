@@ -7,6 +7,14 @@ use clap::{Parser, Subcommand};
 use nivra_engine::{alert, runtime};
 use std::{path::PathBuf, process::ExitCode};
 
+// Static musl binaries default to mallocng, which retains freed multi-threaded
+// slabs indefinitely and bloats nivra-paper past its cgroup memory cap.
+// jemalloc with retain:false and 1s dirty decay returns freed pages to Linux
+// while keeping virtual address space well inside hardened workers' RLIMIT_AS.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 #[derive(Parser)]
 #[command(version, about = "Nivra Rust paper-only runner")]
 struct Args {

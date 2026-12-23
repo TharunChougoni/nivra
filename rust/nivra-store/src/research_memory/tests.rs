@@ -129,7 +129,35 @@ fn leases_hold_while_their_holder_lives_and_budgets_settle_once() {
         .unwrap();
     store.settle_turn("turn-5", 1, 0).unwrap();
     assert_eq!(store.model_outage().unwrap(), outage(0, 0));
-    let tomorrow = day().succ_opt().unwrap();
+    // A crashed turn settles to its last checkpointed actual spend rather than
+    // freezing its upfront worst-case reservation across the whole night.
+    let crashed_day = day().succ_opt().unwrap();
+    let big_limits = DayLimits {
+        variants: 100,
+        turns: 10,
+        calls: 5_000,
+        usd_micros: 50_000_000,
+    };
+    store
+        .reserve_turn("turn-oom", crashed_day, 5_000, 50_000_000, &big_limits, 60)
+        .unwrap()
+        .unwrap();
+    assert!(store.checkpoint_turn("turn-oom", 9, 22_488).unwrap());
+    // Monotone checkpointing never rewinds on a stale update.
+    assert!(store.checkpoint_turn("turn-oom", 4, 10_000).unwrap());
+    assert_eq!(store.settle_abandoned_turns(None).unwrap(), 1);
+    let spent = store.day_spend(crashed_day).unwrap();
+    assert_eq!((spent.turns, spent.calls, spent.usd_micros), (1, 9, 22_488));
+    assert!(big_limits.variant_refusal(&spent).is_none());
+    // A turn that failed before any checkpoint releases its full reservation.
+    store
+        .reserve_turn("turn-err", crashed_day, 4_991, 49_977_512, &big_limits, 70)
+        .unwrap()
+        .unwrap();
+    assert!(store.settle_turn_to_checkpoint("turn-err").unwrap());
+    let spent = store.day_spend(crashed_day).unwrap();
+    assert_eq!((spent.turns, spent.calls, spent.usd_micros), (2, 9, 22_488));
+    let tomorrow = crashed_day.succ_opt().unwrap();
     assert_eq!(store.day_spend(tomorrow).unwrap(), DaySpend::default());
 }
 

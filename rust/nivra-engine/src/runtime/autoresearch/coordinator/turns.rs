@@ -25,6 +25,8 @@ pub(crate) struct TurnPlan {
     /// The model this turn runs on instead of the lane's own, with no
     /// fallback: the plan step's stronger planner.
     pub model: Option<ModelSpec>,
+    /// Open `reservation.key` in `research.sqlite` for live usage checkpoints.
+    pub reservation_key: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -91,6 +93,7 @@ pub(super) fn plan(
         max_tool_calls: settings.turn.max_tool_calls,
         timeout_ms: settings.turn.timeout_ms,
         model: None,
+        reservation_key: None,
     }
 }
 
@@ -175,6 +178,7 @@ pub(super) fn gated_turn(
     publish_running(store)?;
     plan.calls = reserve_calls;
     plan.cost_usd = reserved as f64 / 1_000_000.0;
+    plan.reservation_key = Some(key.clone());
     plan.day_budget = Some(ResearchDayBudget {
         calls: limits.calls.saturating_sub(spent.calls),
         usd_micros: limits.usd_micros.saturating_sub(spent.usd_micros),
@@ -201,8 +205,9 @@ pub(super) fn gated_turn(
                 // The turn refused before any provider call: release its worst case.
                 store.settle_turn(&key, 0, 0)?;
             } else {
-                // The provider may have billed before the failure: keep the worst case.
-                store.settle_turn(&key, plan.calls, reserved)?;
+                // Settle to the actual usage checkpointed while the turn ran so
+                // an interrupted long-horizon turn does not burn the whole night.
+                store.settle_turn_to_checkpoint(&key)?;
             }
             Err(error)
         }

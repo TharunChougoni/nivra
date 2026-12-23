@@ -16,7 +16,7 @@ const FAILURE_CATEGORIES: Record<string, string> = {
   redirect_or_unexpected: "Redirect or unexpected response",
   unknown: "Unknown category",
 };
-const VERIFIED_CALENDAR_SOURCES = new Set(["NSE/CMTR/71775"]);
+const VERIFIED_CALENDAR_SOURCES = new Set(["NSE/CMTR/71775", "NSE/CMTR/78111"]);
 const LIVENESS_STATUS: Record<string, string> = {
   healthy: "Healthy",
   unknown: "Unknown",

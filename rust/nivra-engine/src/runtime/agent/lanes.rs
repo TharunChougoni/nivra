@@ -571,6 +571,11 @@ impl<'a> LaneRunner<'a> {
         };
         let archive = self.root().join("turns").join(&id);
         let checkpoints = Ledger::new(self.c);
+        let reservation_checkpoint = auto.and_then(|plan| {
+            let key = plan.reservation_key.clone()?;
+            let root = crate::runtime::autoresearch::research_root(self.c).ok()?;
+            Some((root, key))
+        });
         let (turn_id, model_id) = (id.clone(), model_id(&model));
         let requests_served =
             lane == Lane::Desk && self.settings.lanes.contains_key(&Lane::Research);
@@ -610,6 +615,15 @@ impl<'a> LaneRunner<'a> {
                 // A failed checkpoint only loses crash accounting; the turn's
                 // final usage is still charged when it settles.
                 let _ = checkpoints.checkpoint(&turn_id, lane, usage, is_plan);
+                if let Some((root, key)) = &reservation_checkpoint
+                    && let Ok(mut store) = nivra_store::research_memory::Store::open(root)
+                {
+                    let _ = store.checkpoint_turn(
+                        key,
+                        usage.calls,
+                        nivra_core::autoresearch::usd_micros(usage.cost_usd),
+                    );
+                }
             })),
         };
         let session = match auto {

@@ -29,7 +29,7 @@ pub use scoreboard::SwingShadow;
 #[cfg(test)]
 mod tests;
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 /// A bounded snake_case failure code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,7 +131,7 @@ impl Store {
         // the campaign tables below never loses the multiple-testing history.
         crate::research_v3::migrate_v2_to_v3(&mut db)?;
         if (1..SCHEMA_VERSION).contains(&version) {
-            migrate_to_v7(&db)?;
+            migrate_to_v8(&db)?;
         }
         db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
@@ -288,6 +288,23 @@ fn snapshot_once(db: &Connection, path: &Path) -> Result<()> {
         [backup
             .to_str()
             .ok_or(Error("research_store_path_invalid"))?],
+    )?;
+    Ok(())
+}
+
+fn migrate_to_v8(db: &Connection) -> Result<()> {
+    migrate_to_v7(db)?;
+    add_column(
+        db,
+        "reservation",
+        "actual_calls",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column(
+        db,
+        "reservation",
+        "actual_usd_micros",
+        "INTEGER NOT NULL DEFAULT 0",
     )?;
     Ok(())
 }

@@ -1,0 +1,5 @@
+[env]
+# Bake low-virtual-memory, fast-decay jemalloc defaults into static musl builds
+# so long-running `nivra paper` returns freed pages promptly while hardened
+# `strategy-worker` / `bar-worker` children stay well inside RLIMIT_AS.
+JEMALLOC_SYS_WITH_MALLOC_CONF = "retain:false,narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0"

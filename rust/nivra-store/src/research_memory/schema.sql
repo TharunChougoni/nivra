@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS reservation(
   kind TEXT NOT NULL CHECK(kind IN ('variant','turn')),
   calls INTEGER NOT NULL,
   usd_micros INTEGER NOT NULL,
+  actual_calls INTEGER NOT NULL DEFAULT 0,
+  actual_usd_micros INTEGER NOT NULL DEFAULT 0,
   -- 0 open, 1 settled, 2 settled without any work from the model
   settled INTEGER NOT NULL DEFAULT 0,
   created_at_ms INTEGER NOT NULL

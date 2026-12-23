@@ -170,12 +170,36 @@ impl Store {
         Ok(Ok(()))
     }
 
+    /// Record cumulative actual provider usage for an open turn reservation so
+    /// an unexpected crash settles to real spend rather than the upfront cap.
+    pub fn checkpoint_turn(&mut self, key: &str, calls: u64, usd_micros: i64) -> Result<bool> {
+        Ok(self.db.execute(
+            "UPDATE reservation
+             SET actual_calls = max(actual_calls, ?2),
+                 actual_usd_micros = max(actual_usd_micros, ?3)
+             WHERE key=?1 AND kind='turn' AND settled=0",
+            params![key, calls as i64, usd_micros],
+        )? == 1)
+    }
+
     /// Replace a turn reservation with its actual usage. Settling twice is a
     /// no-op, so one call is charged once.
     pub fn settle_turn(&mut self, key: &str, calls: u64, usd_micros: i64) -> Result<bool> {
         Ok(self.db.execute(
-            "UPDATE reservation SET calls=?2, usd_micros=?3, settled=1 WHERE key=?1 AND kind='turn' AND settled=0",
+            "UPDATE reservation
+             SET calls=?2, usd_micros=?3, actual_calls=?2, actual_usd_micros=?3, settled=1
+             WHERE key=?1 AND kind='turn' AND settled=0",
             params![key, calls as i64, usd_micros],
+        )? == 1)
+    }
+
+    /// Settle an open turn reservation to its last checkpointed actual usage.
+    pub fn settle_turn_to_checkpoint(&mut self, key: &str) -> Result<bool> {
+        Ok(self.db.execute(
+            "UPDATE reservation
+             SET calls=actual_calls, usd_micros=actual_usd_micros, settled=1
+             WHERE key=?1 AND kind='turn' AND settled=0",
+            params![key],
         )? == 1)
     }
 
@@ -210,10 +234,13 @@ impl Store {
         )?)
     }
 
-    /// Settle every reservation a dead turn left open at its worst case.
+    /// Settle every reservation a dead turn left open at its last checkpointed
+    /// actual usage so a mid-turn crash does not burn the whole night's budget.
     pub fn settle_abandoned_turns(&mut self, except: Option<&str>) -> Result<usize> {
         Ok(self.db.execute(
-            "UPDATE reservation SET settled=1 WHERE kind='turn' AND settled=0 AND key IS NOT ?1",
+            "UPDATE reservation
+             SET calls=actual_calls, usd_micros=actual_usd_micros, settled=1
+             WHERE kind='turn' AND settled=0 AND key IS NOT ?1",
             [except],
         )?)
     }
