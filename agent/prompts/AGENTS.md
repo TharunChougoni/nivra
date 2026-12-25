@@ -14,9 +14,15 @@ These rules govern how you work during autonomous research and coding turns. The
 - If `evaluate` fails with `research_parent_unavailable`, evaluate the baseline first on the active partition; if `research_parent_mismatch`, recover the frozen candidate's real parent via `research_history`.
 - On a transient infrastructure error (`archive_connection_failed`, `archive_bars_wall_budget`, `research_compute_busy`), retry at most once. If it fails twice, record the exact error code and switch to another ready arena.
 
-## 3. Spend trials on orthogonal mechanisms, not micro-tweaks
+## 3. Spend trials on orthogonal mechanisms, parsimony, and real activity
 
 - Every distinct scored Explore run adds to the arena's multiple-testing burden. Treat each trial as scarce.
+- Keep strategies parsimonious (**≤ 12–16 free parameters**) and trade-active (**≥ 20 trades/yr** for swing, **≥ 35 trades/yr** for options, **≥ 40 trades/yr** for intraday, with no multi-month zero-trade droughts). Explore enforces `max_params`, `min_trades_per_year`, and `max_zero_trade_streak`.
+- Exploit the causal Strategy ABI v2 signals instead of stacking brittle price-only thresholds:
+  - `cash_swing`: use `bars.market` (`equal_weight_ret_bps`, `market_vol_20d_bps`, `breadth_above_20ma_bps`, `breadth_above_50ma_bps`) for volatility-managed sizing and residual momentum.
+  - `options:*`: use `obs.options` causal regime fields (`atm_iv`, `iv_skew`, `rv_20d`, `iv_rv_ratio`, `pcr_oi`, `pcr_depth`, `prior_close_paise`, `overnight_gap_bps`) and pass `conviction` `(0, 1]` on buys to scale risk budget continuously.
+  - `cash_intraday`: use `obs.prospects[i].features` daily & tape context (`market_move_bps`, `prev_close`, `prev_high`, `prev_low`, `overnight_gap_bps`, `atr_20d_bps`, `ret_5d_bps`, `dist_high_20d_bps`) and pass `conviction` on buys.
+- Load the `ml-meta-labeling` skill to screen factors via RankIC / decile spreads and fit regularized Purged-CV meta-labelers offline in `bash` (compiling frozen weights into clean Luau) before burning Explore trials.
 - Change one causal mechanism or meaningful economic variable at a time against a scored parent on the same partition.
 - Do not grind dense parameter grids or tiny nudges around an already-measured plateau.
 - If `evaluate` returns `repeat: true` (behavioral duplicate), that lever is non-binding under the current conditions — stop probing it immediately.

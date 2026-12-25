@@ -66,7 +66,7 @@
       "max_quote_age_ms": 2000,
       "daily_loss_bps": 1200,
       "drawdown_bps": 2000,
-      "max_order_rupees": "15000",
+      "max_order_rupees": "75000",
       "max_position_bps": 6000,
       "max_group_bps": 6000,
       "buys": {
@@ -91,14 +91,14 @@
   "strategy": "model_planner_v1",
   "sleeves": {
     "options": {
-      "capital": "15000",
+      "capital": "150000",
       "sizing": {
-        "risk_per_trade_bps": 2000,
-        "max_position_bps": 10000,
-        "max_positions": 1,
+        "risk_per_trade_bps": 500,
+        "max_position_bps": 6000,
+        "max_positions": 2,
         "min_order_rupees": "200"
       },
-      "loss_bps": 2000,
+      "loss_bps": 1000,
       "drawdown_bps": 3000,
       "slot_schedule": [
         {"slot": "open", "entry_from": 560, "entry_until": 630, "flatten_at": 645},
@@ -107,25 +107,25 @@
       ]
     },
     "cash_intraday": {
-      "capital": "10000",
+      "capital": "100000",
       "sizing": {
-        "risk_per_trade_bps": 50,
-        "max_position_bps": 4000,
-        "max_positions": 3,
+        "risk_per_trade_bps": 200,
+        "max_position_bps": 3000,
+        "max_positions": 4,
         "min_order_rupees": "200"
       },
-      "loss_bps": 2000,
-      "drawdown_bps": 3000,
+      "loss_bps": 500,
+      "drawdown_bps": 1500,
       "entry_cutoff_minute": 905,
       "square_off_minute": 915
     },
     "cash_swing": {
-      "capital": "150000",
+      "capital": "250000",
       "sizing": {
-        "risk_per_trade_bps": 1000,
-        "max_position_bps": 2500,
-        "max_positions": 5,
-        "min_order_rupees": "500"
+        "risk_per_trade_bps": 800,
+        "max_position_bps": 2200,
+        "max_positions": 6,
+        "min_order_rupees": "1000"
       },
       "drawdown_bps": 1500,
       "sale_credit_bps": 8000,

@@ -70,10 +70,10 @@ All three heavy evaluators use immutable SHA-256-verified binary caches on disk.
 
 | Evaluator | Arena / sleeve | Cache magic | Revision | Key behavior |
 | --- | --- | --- | --- | --- |
-| `archive_bars` | `cash_swing` | `NVABC001` | `SIMULATION_VERSION = 1` | Daily OHLC bars, 70/30 instrument split, sells before buys, 80% CNC same-day sale credit, corporate action restatement. |
-| `minute_replay` | `cash_intraday` (Explore) | `NVMRC002` | `simulation = 3` | Fast causal minute-bar proxy with `session_vwap`, `traded_value`, `rel_volume_tod`, `book_imbalance`, and `circuit_distance_bps`. Distinguishes superseded protective exits from strategy failures. |
+| `archive_bars` | `cash_swing` | `NVABC001` | `SIMULATION_VERSION = 2` | Daily OHLC bars, 70/30 instrument split, split-local causal `bars.market` (equal-weight return, 20d market vol, 20d/50d breadth), sells before buys, 80% CNC same-day sale credit, corporate action restatement. |
+| `minute_replay` | `cash_intraday` (Explore) | `NVMRC002` | `simulation = 4` | Fast causal minute-bar proxy with `session_vwap`, `traded_value`, `rel_volume_tod`, `book_imbalance`, `circuit_distance_bps`, `market_move_bps`, and prior-day daily context (`prev_close/high/low`, `overnight_gap_bps`, `atr_20d_bps`, `ret_5d_bps`, `dist_high_20d_bps`). |
 | `quote_replay` | `cash_intraday` (Validate) | — | `nivra-replay-events-v2` | Recorded two-sided quote tapes when 8+ ISO weeks of `quote_obs` exist, otherwise 30% held-out `minute_replay`. Freezes `decision_latency_ms` and `replay_universe_size`. |
-| `option_backtest` | `options:*` | `NVOBC001` | `simulation = 2` | Minute option bars across nearest expiry, 1x/2x spread (flat or recorded spread model), `SlotWindow` enforcement, and `sleeves.options.loss_bps` daily loss latch. |
+| `option_backtest` | `options:*` | `NVOBC001` | `simulation = 4` | Minute option bars across nearest strictly-future expiry, causal chain regime (`atm_iv`, `iv_skew`, `rv_20d`, `iv_rv_ratio`, `pcr_oi`, `pcr_depth`, prior spot OHLC & overnight gap), 1x/2x spread, `SlotWindow` enforcement, and `sleeves.options.loss_bps` daily loss latch. |
 
 Set `NIVRA_ARCHIVE_BARS_CACHE_DIR`, `NIVRA_MINUTE_REPLAY_CACHE_DIR`, or `NIVRA_OPTION_BACKTEST_CACHE_DIR` to override cache paths (or set `off` to bypass).
 All replays attach configured sleeve risk limits through `Config::risk_policy_with_sleeves`.
