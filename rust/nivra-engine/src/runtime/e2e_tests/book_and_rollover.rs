@@ -33,7 +33,7 @@ fn e2e_config_schema_book_controls_and_writer_fencing() {
     assert!(planner.enabled && planner.risk.is_some());
     assert_eq!(
         baseline.allocation().unwrap(),
-        nivra_core::execution::a("175000")
+        nivra_core::execution::a("500000")
     );
     let mis = baseline.sleeves.mis_window();
     assert_eq!((mis.entry_cutoff_minute, mis.square_off_minute), (905, 915));
