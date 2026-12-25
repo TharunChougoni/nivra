@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "sleeve": "options",
+  "params": {
+    "first_entry_minute": 795,
+    "last_entry_minute": 895,
+    "flat_minute": 915,
+    "hold_ms": 2400000,
+    "stop_bps": 2400,
+    "target_bps": 4500,
+    "move_bps": 13,
+    "expansion_pct": 140,
+    "profit_lock_arm_bps": 1500,
+    "profit_lock_giveback_bps": 800,
+    "max_iv_rv_bps": 23000,
+    "min_prob_bps": 2800
+  }
+}

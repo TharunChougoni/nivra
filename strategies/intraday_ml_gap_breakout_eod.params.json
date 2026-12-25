@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "params": {
+    "first_entry_minute": 560,
+    "last_entry_minute": 620,
+    "flat_minute": 905,
+    "min_gap_bps": 120,
+    "min_move_bps": 40,
+    "min_rel_move_bps": 100,
+    "min_atr_20d_bps": 240,
+    "stop_bps": 350,
+    "target_bps": 750,
+    "trail_arm_bps": 350,
+    "trail_drop_bps": 120,
+    "max_spread_bps": 10,
+    "promotion": {
+      "order": "rising",
+      "min_move_bps": 35,
+      "min_range_position_bps": 7500,
+      "min_price": 100,
+      "max_price": 5000
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "abi": "archive_bars_luau_v1",
+  "unit": "day",
+  "params": {
+    "slots": 5,
+    "rebalance_bars": 20,
+    "target_mkt_vol_bps": 1500,
+    "breadth_min_bps": 4200,
+    "breadth_exit_bps": 2900,
+    "retain_rank": 30,
+    "trail_atr_bps": 320,
+    "max_weight_bps": 1550,
+    "min_price_rupees": 100,
+    "min_adv_rupees": 100000000,
+    "sale_credit_bps": 7800
+  }
+}
