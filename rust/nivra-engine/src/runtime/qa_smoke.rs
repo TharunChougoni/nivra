@@ -610,6 +610,7 @@ mod tests {
             open_positions: 0,
             capital: Amount::from_integer(100_000),
             scenarios: Vec::new(),
+            param_count: None,
         };
         let gates = Gates::default();
         let (passed, reason) = validation_gate(&evidence, &gates, 0.05);

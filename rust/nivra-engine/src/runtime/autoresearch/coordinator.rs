@@ -1296,6 +1296,7 @@ mod tests {
             ],
             daily,
             folds,
+            param_count: None,
         }
     }
 

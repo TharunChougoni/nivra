@@ -79,6 +79,15 @@ pub(crate) struct ArenaSettings {
     /// and caps the arena's forward drawdown ceiling).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_drawdown_bps: Option<i64>,
+    /// Optional per-arena maximum parameter count (overrides `gates.max_params`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_params: Option<u32>,
+    /// Optional per-arena minimum annualized trade rate (overrides `gates.min_trades_per_year`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_trades_per_year: Option<f64>,
+    /// Optional per-arena maximum consecutive zero-P&L sessions (overrides `gates.max_zero_trade_streak`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_zero_trade_streak: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -214,6 +223,9 @@ impl ArenaSettings {
             universe_size: 50,
             decision_latency_ms: 50,
             max_drawdown_bps: None,
+            max_params: None,
+            min_trades_per_year: None,
+            max_zero_trade_streak: None,
         }
     }
 
@@ -228,6 +240,13 @@ impl ArenaSettings {
             && self
                 .max_drawdown_bps
                 .is_none_or(|bps| (1..=10_000).contains(&bps))
+            && self.max_params.is_none_or(|n| (1..=200).contains(&n))
+            && self
+                .min_trades_per_year
+                .is_none_or(|r| r.is_finite() && r > 0.0 && r <= 5000.0)
+            && self
+                .max_zero_trade_streak
+                .is_none_or(|n| (1..=1000).contains(&n))
             && self
                 .instrument_split
                 .as_ref()
@@ -410,14 +429,24 @@ impl AutoresearchSettings {
     }
 
     /// The gates for one arena: only cash swing may end holding positions, and
-    /// an arena may override the global drawdown ceiling.
+    /// an arena may override global drawdown, parsimony, and activity limits.
     pub(crate) fn gates_for(&self, arena: ArenaId) -> Gates {
         let mut gates = Gates {
             require_flat: arena != ArenaId::CashSwing,
             ..self.gates.clone()
         };
-        if let Some(bps) = self.arena(arena).max_drawdown_bps {
+        let s = self.arena(arena);
+        if let Some(bps) = s.max_drawdown_bps {
             gates.max_drawdown_bps = bps;
+        }
+        if let Some(max_params) = s.max_params {
+            gates.max_params = Some(max_params);
+        }
+        if let Some(min_rate) = s.min_trades_per_year {
+            gates.min_trades_per_year = Some(min_rate);
+        }
+        if let Some(max_streak) = s.max_zero_trade_streak {
+            gates.max_zero_trade_streak = Some(max_streak);
         }
         gates
     }
@@ -459,5 +488,31 @@ mod tests {
             ArenaSettings::default_for(ArenaId::OptionsAfternoon).spread_bps,
             10
         );
+        let mut cfg = AutoresearchSettings::default();
+        cfg.gates.max_params = Some(16);
+        cfg.gates.min_trades_per_year = Some(20.0);
+        cfg.gates.max_zero_trade_streak = Some(60);
+        let intraday = cfg.arenas.get_mut(&ArenaId::CashIntraday).unwrap();
+        intraday.max_params = Some(12);
+        intraday.min_trades_per_year = Some(40.0);
+        intraday.max_zero_trade_streak = Some(25);
+        assert!(intraday.valid(ArenaId::CashIntraday));
+        let intraday_gates = cfg.gates_for(ArenaId::CashIntraday);
+        assert_eq!(intraday_gates.max_params, Some(12));
+        assert_eq!(intraday_gates.min_trades_per_year, Some(40.0));
+        assert_eq!(intraday_gates.max_zero_trade_streak, Some(25));
+        let swing_gates = cfg.gates_for(ArenaId::CashSwing);
+        assert_eq!(swing_gates.max_params, Some(16));
+        assert_eq!(swing_gates.min_trades_per_year, Some(20.0));
+        assert_eq!(swing_gates.max_zero_trade_streak, Some(60));
+        let intraday = cfg.arenas.get_mut(&ArenaId::CashIntraday).unwrap();
+        intraday.max_params = Some(0);
+        assert!(!intraday.valid(ArenaId::CashIntraday));
+        intraday.max_params = Some(12);
+        intraday.min_trades_per_year = Some(f64::NAN);
+        assert!(!intraday.valid(ArenaId::CashIntraday));
+        intraday.min_trades_per_year = Some(40.0);
+        intraday.max_zero_trade_streak = Some(1001);
+        assert!(!intraday.valid(ArenaId::CashIntraday));
     }
 }

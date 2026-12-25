@@ -89,6 +89,7 @@ fn evidence(from: NaiveDate, days: usize, base: i64, pattern: i64) -> Evidence {
         ],
         daily,
         folds,
+        param_count: None,
     }
 }
 

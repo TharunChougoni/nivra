@@ -97,5 +97,6 @@ pub fn report_evidence(report_json: &[u8]) -> Result<Evidence> {
         failures: 0,
         capital: r.capital,
         scenarios,
+        param_count: None,
     })
 }

@@ -107,7 +107,7 @@ pub(crate) fn partition_spec(
         look_budget: s.look_budget,
         release_refs,
         costs_sha256: nivra_core::hash::sha256_hex(&canonical(&costs)?),
-        gate_version: 1,
+        gate_version: 2,
     };
     spec.validate()?;
     Ok(spec)
@@ -133,6 +133,7 @@ fn roll_reason(
         || spec.look_budget != want.look_budget
         || spec.costs_sha256 != want.costs_sha256
         || spec.release_refs != want.release_refs
+        || spec.gate_version != want.gate_version
         || spec
             .instrument_split
             .as_ref()
@@ -600,7 +601,7 @@ pub(crate) fn evaluate(
     let evaluation = arenas.reserve_evaluation(&grant, x.now)?;
     count(arenas, night, &["explore", a.arena.as_str()], 1, x.now)?;
     let gates = x.settings.gates_for(a.arena);
-    let ran = match x.runner.run(
+    let mut ran = match x.runner.run(
         x.c,
         x.cfg,
         &Run {
@@ -628,6 +629,7 @@ pub(crate) fn evaluate(
             return Err(reason.into());
         }
     };
+    ran.evidence.param_count = params.as_object().map(|m| m.len() as u32);
     let others = arenas
         .scored(partition.id, Tier::Explore)?
         .into_iter()
@@ -802,7 +804,7 @@ pub(crate) fn re_explore_candidate(
     let grant = TierGrant::explore(key);
     let evaluation = arenas.reserve_evaluation(&grant, x.now)?;
     let gates = x.settings.gates_for(arena);
-    let ran = match x.runner.run(
+    let mut ran = match x.runner.run(
         x.c,
         x.cfg,
         &Run {
@@ -829,6 +831,7 @@ pub(crate) fn re_explore_candidate(
             return Err(reason.into());
         }
     };
+    ran.evidence.param_count = params.as_object().map(|m| m.len() as u32);
     let others = arenas
         .scored(partition.id, Tier::Explore)?
         .into_iter()
@@ -1503,6 +1506,7 @@ mod tests {
             ],
             daily,
             folds,
+            param_count: None,
         }
     }
 
@@ -2036,6 +2040,7 @@ mod tests {
                 (SpreadScenario::Normal, scenario.clone()),
                 (SpreadScenario::Double, scenario),
             ],
+            param_count: None,
         };
         let blob = serde_json::to_string(&json!({
             "evidence": evidence,

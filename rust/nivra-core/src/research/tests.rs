@@ -157,6 +157,7 @@ fn evidence() -> Evidence {
             (SpreadScenario::Normal, score.clone()),
             (SpreadScenario::Double, score),
         ],
+        param_count: None,
     }
 }
 #[test]
@@ -202,6 +203,71 @@ fn exploration_requires_stress_paired_gain_and_available_deflation() {
     assert!(!is_clean_gate_reason("scenario_failed"));
     assert!(!is_clean_gate_reason("drawdown_exceeded"));
     assert!(!is_clean_gate_reason("insufficient_activity"));
+    assert!(!is_clean_gate_reason("params_exceeded"));
+    assert!(!is_clean_gate_reason("activity_drought"));
+    // Parsimony gate: max_params validation, None param_count passes, > max rejects.
+    let mut g_params = g.clone();
+    g_params.max_params = Some(0);
+    assert_eq!(g_params.validate(), Err("research_gates_invalid"));
+    g_params.max_params = Some(201);
+    assert_eq!(g_params.validate(), Err("research_gates_invalid"));
+    g_params.max_params = Some(16);
+    assert!(g_params.validate().is_ok());
+    assert!(explore_gate(&ev, None, None, &l, &g_params).passed);
+    let mut bloated = ev.clone();
+    bloated.param_count = Some(16);
+    assert!(explore_gate(&bloated, None, None, &l, &g_params).passed);
+    bloated.param_count = Some(17);
+    let bloated_res = explore_gate(&bloated, None, None, &l, &g_params);
+    assert_eq!(bloated_res.reason, "params_exceeded");
+    assert_eq!(bloated_res.diagnostics["param_count"], 17);
+    assert_eq!(bloated_res.diagnostics["max_params"], 16);
+    // Annualized activity gate: only enforced when daily.len() >= 120.
+    let mut g_rate = g.clone();
+    for bad in [0.0, -5.0, 5000.1, f64::NAN, f64::INFINITY] {
+        g_rate.min_trades_per_year = Some(bad);
+        assert_eq!(g_rate.validate(), Err("research_gates_invalid"));
+    }
+    g_rate.min_trades_per_year = Some(20.0);
+    assert!(g_rate.validate().is_ok());
+    let mut short_sparse = ev.clone();
+    short_sparse.trades = 10;
+    assert_eq!(short_sparse.daily.len(), 84);
+    assert!(explore_gate(&short_sparse, None, None, &l, &g_rate).passed);
+    let long_daily: Vec<_> = (0..252)
+        .map(|i| (day(i), money(if i % 2 == 0 { 1 } else { 3 })))
+        .collect();
+    let mut long_sparse = evidence();
+    long_sparse.folds[0].daily_net_pnl = long_daily.clone();
+    long_sparse.folds[0].qualification_net_pnl = Some(money(504));
+    long_sparse.daily = long_daily;
+    long_sparse.trades = 19;
+    let sparse_res = explore_gate(&long_sparse, None, None, &l, &g_rate);
+    assert_eq!(sparse_res.reason, "insufficient_activity");
+    assert!((sparse_res.diagnostics["trades_per_year"].as_f64().unwrap() - 19.0).abs() < 1e-9);
+    assert_eq!(sparse_res.diagnostics["min_trades_per_year"], 20.0);
+    long_sparse.trades = 20;
+    assert!(explore_gate(&long_sparse, None, None, &l, &g_rate).passed);
+    // Zero-trade streak gate: longest consecutive run of zero-P&L sessions.
+    let mut g_streak = g.clone();
+    g_streak.max_zero_trade_streak = Some(0);
+    assert_eq!(g_streak.validate(), Err("research_gates_invalid"));
+    g_streak.max_zero_trade_streak = Some(1001);
+    assert_eq!(g_streak.validate(), Err("research_gates_invalid"));
+    g_streak.max_zero_trade_streak = Some(10);
+    assert!(g_streak.validate().is_ok());
+    let mut dormant = ev.clone();
+    for r in &mut dormant.daily[10..21] {
+        r.1 = Amount::ZERO;
+    }
+    assert_eq!(dormant.max_zero_trade_streak(), 11);
+    let drought_res = explore_gate(&dormant, None, None, &l, &g_streak);
+    assert_eq!(drought_res.reason, "activity_drought");
+    assert_eq!(drought_res.diagnostics["max_zero_trade_streak"], 11);
+    assert_eq!(drought_res.diagnostics["max_zero_trade_streak_limit"], 10);
+    dormant.daily[20].1 = money(1);
+    assert_eq!(dormant.max_zero_trade_streak(), 10);
+    assert!(explore_gate(&dormant, None, None, &l, &g_streak).passed);
     ev.scenarios[1].1.net_pnl = Amount::ZERO;
     assert_eq!(
         explore_gate(&ev, None, None, &l, &g).reason,

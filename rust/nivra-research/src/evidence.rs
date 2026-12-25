@@ -53,5 +53,6 @@ pub(crate) fn intraday(
         failures: normal.failures,
         max_drawdown_bps: normal.max_drawdown_bps,
         scenarios: vec![(SpreadScenario::Normal, normal)],
+        param_count: None,
     })
 }

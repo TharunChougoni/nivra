@@ -32,6 +32,8 @@ pub struct Evidence {
     pub open_positions: usize,
     pub capital: Amount,
     pub scenarios: Vec<(SpreadScenario, ScenarioScore)>,
+    #[serde(default)]
+    pub param_count: Option<u32>,
 }
 impl Evidence {
     fn moments(&self) -> Option<DailyMoments> {
@@ -73,6 +75,24 @@ impl Evidence {
             / (n - 1.);
         (mean, var.sqrt())
     }
+    /// Annualized closed-trade rate (252 trading sessions per year).
+    pub fn trades_per_year(&self) -> Option<f64> {
+        (!self.daily.is_empty()).then(|| self.trades as f64 * 252.0 / self.daily.len() as f64)
+    }
+    /// Longest consecutive run of zero-P&L sessions in `daily`.
+    pub fn max_zero_trade_streak(&self) -> u32 {
+        let mut longest = 0u32;
+        let mut current = 0u32;
+        for (_, pnl) in &self.daily {
+            if *pnl == Amount::ZERO {
+                current = current.saturating_add(1);
+                longest = longest.max(current);
+            } else {
+                current = 0;
+            }
+        }
+        longest
+    }
     /// The named scenario's score.
     pub fn scenario(&self, s: SpreadScenario) -> Option<&ScenarioScore> {
         self.scenarios.iter().find(|r| r.0 == s).map(|r| &r.1)
@@ -110,6 +130,12 @@ pub struct Gates {
     pub min_validate_sharpe_ratio: f64,
     pub max_family_look_share: f64,
     pub require_flat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_params: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_trades_per_year: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_zero_trade_streak: Option<u32>,
 }
 impl Default for Gates {
     fn default() -> Self {
@@ -123,6 +149,9 @@ impl Default for Gates {
             min_validate_sharpe_ratio: 0.5,
             max_family_look_share: 0.4,
             require_flat: true,
+            max_params: None,
+            min_trades_per_year: None,
+            max_zero_trade_streak: None,
         }
     }
 }
@@ -143,6 +172,13 @@ impl Gates {
             || !(self.max_family_look_share > 0. && self.max_family_look_share <= 1.)
             || !self.min_validate_sharpe_ratio.is_finite()
             || self.min_validate_sharpe_ratio < 0.
+            || self.max_params.is_some_and(|n| !(1..=200).contains(&n))
+            || self
+                .min_trades_per_year
+                .is_some_and(|r| !r.is_finite() || r <= 0.0 || r > 5000.0)
+            || self
+                .max_zero_trade_streak
+                .is_some_and(|n| !(1..=1000).contains(&n))
         {
             return Err("research_gates_invalid");
         }
@@ -191,6 +227,12 @@ fn clean_diagnostics(e: &Evidence, g: &Gates) -> Value {
     json!({
         "trades": e.trades,
         "min_trades": g.min_trades,
+        "trades_per_year": e.trades_per_year(),
+        "min_trades_per_year": g.min_trades_per_year,
+        "max_zero_trade_streak": e.max_zero_trade_streak(),
+        "max_zero_trade_streak_limit": g.max_zero_trade_streak,
+        "param_count": e.param_count,
+        "max_params": g.max_params,
         "active_sessions": e.active_sessions,
         "min_active_sessions": g.min_active_sessions,
         "drawdown_bps": e.max_drawdown_bps,
@@ -212,7 +254,9 @@ pub fn is_clean_gate_reason(reason: &str) -> bool {
         "research_gates_invalid"
             | "evaluation_failures"
             | "open_positions"
+            | "params_exceeded"
             | "insufficient_activity"
+            | "activity_drought"
             | "drawdown_exceeded"
             | "daily_evidence_invalid"
             | "scenario_missing"
@@ -228,8 +272,24 @@ fn clean(e: &Evidence, g: &Gates) -> Result<(), &'static str> {
     if g.require_flat && e.open_positions > 0 {
         return Err("open_positions");
     }
+    if let Some(max_params) = g.max_params
+        && e.param_count.is_some_and(|n| n > max_params)
+    {
+        return Err("params_exceeded");
+    }
     if e.trades < g.min_trades || e.active_sessions < g.min_active_sessions {
         return Err("insufficient_activity");
+    }
+    if let Some(min_rate) = g.min_trades_per_year
+        && e.daily.len() >= 120
+        && e.trades_per_year().is_some_and(|rate| rate < min_rate)
+    {
+        return Err("insufficient_activity");
+    }
+    if let Some(max_streak) = g.max_zero_trade_streak
+        && e.max_zero_trade_streak() > max_streak
+    {
+        return Err("activity_drought");
     }
     if !(0..=g.max_drawdown_bps).contains(&e.max_drawdown_bps) {
         return Err("drawdown_exceeded");

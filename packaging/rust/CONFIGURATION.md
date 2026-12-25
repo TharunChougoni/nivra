@@ -548,11 +548,17 @@ review. The block is operational: it never enters the planner policy hash.
 | `arenas.<id>.universe_size` | `50` | 1 to 500 | Most liquid point-in-time T-1 instruments for intraday runs |
 | `arenas.<id>.decision_latency_ms` | `50` | 0 to 10000 | Frozen decision latency in milliseconds for intraday replays |
 | `arenas.<id>.max_drawdown_bps` | *(uses `gates.max_drawdown_bps`)* | 1 to 10000 | Optional per-arena drawdown ceiling override (also raises the arena's forward ceiling when higher than `forward.max_drawdown_bps`) |
+| `arenas.<id>.max_params` | *(uses `gates.max_params`)* | 1 to 200 | Optional per-arena maximum top-level parameter count override |
+| `arenas.<id>.min_trades_per_year` | *(uses `gates.min_trades_per_year`)* | > 0 to 5000 | Optional per-arena minimum annualized trade rate override |
+| `arenas.<id>.max_zero_trade_streak` | *(uses `gates.max_zero_trade_streak`)* | 1 to 1000 | Optional per-arena maximum consecutive zero-P&L session streak override |
 | `gates.min_dsr` | `0.95` | 0 to 1 | Minimum Deflated Sharpe probability required to pass Explore when `min_dates` are present |
 | `gates.min_dates` | `60` | ≥ 60 | Minimum daily return observations for mandatory DSR evaluation |
 | `gates.max_drawdown_bps` | `300` | 0 to 10000 | Maximum drawdown allowed across all scenarios |
 | `gates.min_trades` | `10` | ≥ 1 | Minimum closed trades required |
 | `gates.min_active_sessions` | `5` | ≥ 1 | Minimum active sessions required |
+| `gates.max_params` | absent | 1 to 200 | Optional maximum top-level strategy parameter count; rejects with `params_exceeded` (excluded from DSR dispersion pool) |
+| `gates.min_trades_per_year` | absent | > 0 to 5000 | Optional minimum annualized closed-trade rate (`trades * 252 / daily.len()`) enforced when `daily.len() >= 120`; rejects with `insufficient_activity` |
+| `gates.max_zero_trade_streak` | absent | 1 to 1000 | Optional maximum consecutive zero-P&L sessions; rejects with `activity_drought` (excluded from DSR dispersion pool) |
 | `gates.validate_alpha` | `0.05` | (0, 0.5) | Familywise Validate alpha, divided by `look_budget` (`α = validate_alpha / look_budget`) |
 | `gates.min_validate_sharpe_ratio` | `0.5` | ≥ 0 | Minimum ratio of Validate Sharpe to Explore Sharpe (decay check) |
 | `gates.max_family_look_share` | `0.4` | (0, 1] | Maximum share of one partition's Validate looks one correlation-clustered family may use |

@@ -21,7 +21,9 @@
 				"spread_bps": 1,
 				"universe_size": 50,
 				"decision_latency_ms": 50,
-				"max_drawdown_bps": 1500
+				"max_drawdown_bps": 1500,
+				"min_trades_per_year": 40.0,
+				"max_zero_trade_streak": 25
 			},
 			"options:open": {
 				"enabled": true,
@@ -31,7 +33,8 @@
 				"roll_months": 3,
 				"forward_capacity": 6,
 				"spread_bps": 10,
-				"max_drawdown_bps": 3000
+				"max_drawdown_bps": 3000,
+				"min_trades_per_year": 35.0
 			},
 			"options:midday": {
 				"enabled": true,
@@ -41,7 +44,8 @@
 				"roll_months": 3,
 				"forward_capacity": 6,
 				"spread_bps": 10,
-				"max_drawdown_bps": 3000
+				"max_drawdown_bps": 3000,
+				"min_trades_per_year": 35.0
 			},
 			"options:afternoon": {
 				"enabled": true,
@@ -51,7 +55,8 @@
 				"roll_months": 3,
 				"forward_capacity": 6,
 				"spread_bps": 10,
-				"max_drawdown_bps": 3000
+				"max_drawdown_bps": 3000,
+				"min_trades_per_year": 35.0
 			}
 		},
 		"gates": {
@@ -62,7 +67,10 @@
 			"min_active_sessions": 5,
 			"validate_alpha": 0.15,
 			"min_validate_sharpe_ratio": 0.5,
-			"max_family_look_share": 0.4
+			"max_family_look_share": 0.4,
+			"max_params": 16,
+			"min_trades_per_year": 20.0,
+			"max_zero_trade_streak": 60
 		},
 		"forward": {
 			"swing_sessions": 20,
