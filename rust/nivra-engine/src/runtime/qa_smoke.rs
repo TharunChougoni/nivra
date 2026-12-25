@@ -17,7 +17,10 @@ use crate::runtime::{
 use chrono::Datelike;
 use nivra_core::{
     book::SessionSlot,
-    research::{ArenaId, Evidence, Gates, SpreadScenario, Tier, validate_gate, weekly_lower_bound},
+    research::{
+        ArenaId, Evidence, Gates, Ledger, SpreadScenario, Tier, explore_gate, validate_gate,
+        weekly_lower_bound,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -45,6 +48,131 @@ pub struct Args {
     /// Shipped cash action strategy to replay on the intraday validation partition.
     #[arg(long, default_value = "intraday_liquidity_surge")]
     pub intraday_strategy: String,
+}
+
+#[derive(Clone, Debug, clap::Args)]
+pub struct EvalArgs {
+    /// Paper configuration JSON (e.g. `.qa/snapshot/paper.qa.json`).
+    #[arg(long)]
+    pub config: PathBuf,
+    /// Arena (`cash_swing`, `cash_intraday`, `options:open`, `options:midday`, `options:afternoon`).
+    #[arg(long)]
+    pub arena: String,
+    /// Tier (`explore` or `validate`).
+    #[arg(long, default_value = "explore")]
+    pub tier: String,
+    /// Strategy `.luau` file path.
+    #[arg(long)]
+    pub strategy: PathBuf,
+    /// Strategy `.params.json` file path (versioned wrapper or plain object).
+    #[arg(long)]
+    pub params: PathBuf,
+    /// Optional explicit output JSON file (report is always printed to stdout).
+    #[arg(long)]
+    pub output: Option<PathBuf>,
+}
+
+pub fn eval_strategy(args: &EvalArgs) -> Result<()> {
+    let started = Instant::now();
+    let arena_id = ArenaId::ALL
+        .iter()
+        .copied()
+        .find(|a| a.as_str() == args.arena)
+        .ok_or_else(|| format!("arena_eval_unknown_arena:{}", args.arena))?;
+    let tier = match args.tier.as_str() {
+        "explore" => Tier::Explore,
+        "validate" => Tier::Validate,
+        other => return Err(format!("arena_eval_unknown_tier:{other}").into()),
+    };
+    let c = Config::read(&args.config)?;
+    let cfg = c.planner.clone().ok_or("arena_eval_planner_missing")?;
+    let settings = autoresearch::enabled(&cfg).ok_or("arena_eval_autoresearch_disabled")?;
+    settings.validate()?;
+    let source = fs::read_to_string(&args.strategy)?;
+    let raw_params: Value = serde_json::from_str(&fs::read_to_string(&args.params)?)?;
+    let params = raw_params
+        .get("params")
+        .filter(|v| v.is_object())
+        .unwrap_or(&raw_params);
+    let arena_s = settings.arena(arena_id);
+    let gates = settings.gates_for(arena_id);
+    let runner = Archive;
+    let stop = || false;
+    let max_date = runner
+        .data_max_date(&c, arena_id, &arena_s)?
+        .unwrap_or(c.previous_session);
+    let effective_sealed = c.previous_session.min(max_date);
+    let spec = arena::partition_spec(&c, settings, arena_id, effective_sealed)?;
+    let mut ran = runner.run(
+        &c,
+        &cfg,
+        &Run {
+            arena: arena_id,
+            tier,
+            spec: &spec,
+            settings: &arena_s,
+            gates: &gates,
+            source: &source,
+            params,
+        },
+        &stop,
+    )?;
+    ran.evidence.param_count = params.as_object().map(|m| m.len() as u32);
+    let ev = &ran.evidence;
+    let normal = ev.scenario(SpreadScenario::Normal);
+    let double = ev.scenario(SpreadScenario::Double);
+    let hist_normal = ev.scenario(SpreadScenario::HistoricalNormal);
+    let hist_double = ev.scenario(SpreadScenario::HistoricalDouble);
+    let alpha = gates.alpha(arena_s.look_budget)?;
+    let daily_f64: Vec<_> = ev.daily.iter().map(|(d, v)| (*d, v.to_f64())).collect();
+    let weekly_lb = weekly_lower_bound(&daily_f64, alpha);
+    let gate = match tier {
+        Tier::Explore => {
+            let ledger = Ledger {
+                lifetime_trials: 1,
+                effective_trials: 1.0,
+                comparable_sharpes: ev.sharpe().into_iter().collect(),
+            };
+            explore_gate(ev, None, None, &ledger, &gates)
+        }
+        Tier::Validate => validate_gate(ev, ev, None, alpha, &gates),
+    };
+    let report = json!({
+        "arena": arena_id.as_str(),
+        "tier": args.tier,
+        "elapsed_ms": started.elapsed().as_millis(),
+        "explore_range": spec.explore,
+        "validate_ranges": spec.validate,
+        "capital": ev.capital,
+        "days": ev.daily.len(),
+        "trades": ev.trades,
+        "active_sessions": ev.active_sessions,
+        "trades_per_year": ev.trades_per_year(),
+        "max_zero_trade_streak": ev.max_zero_trade_streak(),
+        "param_count": ev.param_count,
+        "sharpe": ev.sharpe(),
+        "max_drawdown_bps": ev.max_drawdown_bps,
+        "failures": ev.failures,
+        "normal_pnl": normal.map(|s| s.net_pnl),
+        "double_pnl": double.map(|s| s.net_pnl),
+        "historical_normal_pnl": hist_normal.map(|s| s.net_pnl),
+        "historical_double_pnl": hist_double.map(|s| s.net_pnl),
+        "weekly_lower_bound": weekly_lb,
+        "gate_passed": gate.passed,
+        "gate_reason": gate.reason,
+        "gate_diagnostics": gate.diagnostics,
+        "folds": ev.folds.iter().enumerate().map(|(idx, f)| json!({
+            "fold": idx + 1,
+            "net_pnl": f.qualification_net_pnl,
+            "trades": f.closed_trades,
+            "max_drawdown_bps": f.max_drawdown_bps,
+        })).collect::<Vec<_>>(),
+    });
+    if let Some(out) = &args.output {
+        fs::write(out, serde_json::to_vec_pretty(&report)?)?;
+    }
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
 }
 
 /// The git revision and dirty flag the smoke ran from, for the report.

@@ -29,10 +29,12 @@ Example hypothesis: wider spreads erase the entry edge. Predict that a stricter 
 | Observation | Next check |
 | --- | --- |
 | Invalid run or worker failure | Read the failure code. Fix the contract or data prerequisite. A host failure says nothing about the signal. Move to another ready arena if blocked. |
+| `params_exceeded` | Too many parameters (`> max_params`, default 16). Collapse redundant thresholds or use frozen standardized weights (`conviction`) instead of tuning dozens of knobs. |
+| `insufficient_activity` or `activity_drought` | Annualized trades/yr too low or zero-trade drought too long to pass a 20–30 session Forward test. Widen triggers or test a mechanism that fires cleanly across regimes. |
 | No trades | Trace one decision through feature availability, warm-up, time window, spread, signal, whole-lot size and execution refusal. Change only the first failed assumption. |
 | Low activity | Count reachable triggers and usable sessions. Check whether one symbol, session or expiry explains the sample. |
-| Loss under stress | Compare gross movement with both legs of spread and fees. Test a lower-turnover mechanism. |
-| Drawdown failure | Inspect the worst day and regime concentration. Test an exit or exposure hypothesis and compare missed gains as well as losses. |
+| Loss under stress | Compare gross movement with both legs of spread and fees. Test a lower-turnover mechanism or scale size continuously via `conviction` (`0..1`). |
+| Drawdown failure | Inspect the worst day and regime concentration. Test an exit or exposure hypothesis (e.g. `bars.market.market_vol_20d_bps` vol-scaling or `obs.options.iv_rv_ratio` / `pcr_oi` regime filters) and compare missed gains as well as losses. |
 | Weak paired folds or deflated Sharpe | Compare with the baseline across folds. Drop complexity without a stable benefit. |
 | Closed family or identical behavior | Stop that line. A cosmetic edit or an unused parameter cannot produce new evidence. |
 

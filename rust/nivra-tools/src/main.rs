@@ -103,6 +103,8 @@ enum Task {
     QuoteBench(nivra_engine::runtime::quote_bench::Args),
     /// Run real-DB local staging QA smoke tests against `.qa/` snapshot & local TimescaleDB.
     QaSmoke(nivra_engine::runtime::qa_smoke::Args),
+    /// Run one strategy through Nivra's real 5-arena Archive evaluator (Explore or Validate).
+    ArenaEval(nivra_engine::runtime::qa_smoke::EvalArgs),
     /// Backtest every bar strategy in a directory against an archive and write a leaderboard.
     BarBench {
         /// Archive URL without a password, as in `market_archive.url`.
@@ -306,6 +308,13 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("qa_smoke_failed {error}");
+                ExitCode::FAILURE
+            }
+        },
+        Task::ArenaEval(args) => match nivra_engine::runtime::qa_smoke::eval_strategy(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("arena_eval_failed {error}");
                 ExitCode::FAILURE
             }
         },
