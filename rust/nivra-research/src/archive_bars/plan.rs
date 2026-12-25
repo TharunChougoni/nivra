@@ -8,8 +8,10 @@
 //! the outgoing version's lots.
 
 use super::{
-    Bar, BarSnapshotBuilder, BarUnit, BarWindow, Result, Split, book::Book, sha256,
-    simulation::strategy_batch,
+    Bar, BarSnapshotBuilder, BarUnit, BarWindow, Result, Split,
+    book::Book,
+    sha256,
+    simulation::{MarketTracker, strategy_batch},
 };
 use chrono::NaiveDate;
 use nivra_core::{
@@ -50,6 +52,7 @@ struct SwingPlanReplay<'a> {
     last_day: Option<NaiveDate>,
     book: Book<'a>,
     vm: BarVm,
+    market: MarketTracker,
     first: bool,
 }
 
@@ -79,6 +82,7 @@ impl<'a> SwingPlanReplay<'a> {
             last_day: None,
             book,
             vm,
+            market: MarketTracker::default(),
             first: true,
         })
     }
@@ -100,7 +104,8 @@ impl<'a> SwingPlanReplay<'a> {
         }
         let execution = self.book.execution(self.first)?;
         self.first = false;
-        let batch = strategy_batch(at, Split::Test, bars, false, Some(execution));
+        let market = self.market.observe(bars);
+        let batch = strategy_batch(at, Split::Test, bars, false, Some(execution), Some(market));
         let targets = self.vm.on_bars(&batch)?;
         self.book.orders(at, bars, targets)?;
         Ok(())

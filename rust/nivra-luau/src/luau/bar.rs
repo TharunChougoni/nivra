@@ -41,6 +41,19 @@ pub struct BarWorkerInit {
     pub wall_ms: u64,
 }
 
+/// Split-local causal market breadth & volatility summary attached to a daily
+/// bar batch as `bars.market` (`false` in projected translation probes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BarMarket {
+    pub equal_weight_ret_bps: i64,
+    pub market_vol_20d_bps: i64,
+    pub breadth_above_20ma_bps: i64,
+    pub breadth_above_50ma_bps: i64,
+    pub advancers: u64,
+    pub decliners: u64,
+    pub total: u64,
+}
+
 /// The bars of one timestamp as equal-length columns, one row per instrument,
 /// in ascending `ids` order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +66,7 @@ pub struct BarWorkerBatch {
     /// quote observation has. The values never reach the worker.
     pub detail: Option<BarDetail>,
     pub execution: Option<BarExecution>,
+    pub market: Option<BarMarket>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -209,6 +223,8 @@ const DETAIL: [&str; 4] = ["open_paise", "high_paise", "low_paise", "volume"];
 /// new tables.
 struct Bars {
     table: Table,
+    market: Table,
+    market_shown: Option<bool>,
     id: Column,
     close: Column,
     detail: [Column; 4],
@@ -219,8 +235,12 @@ struct Bars {
 impl Bars {
     /// Make before the script loads; see [`FILL_BATCH_6`].
     fn new(lua: &Lua) -> mlua::Result<Self> {
+        let market = lua.create_table()?;
+        freeze_strict_table(lua, market.clone())?;
         let bars = Self {
             table: lua.create_table()?,
+            market,
+            market_shown: None,
             id: Column::new(lua)?,
             close: Column::new(lua)?,
             detail: [
@@ -234,6 +254,7 @@ impl Bars {
         };
         bars.table.raw_set("id", &bars.id.table)?;
         bars.table.raw_set("close_paise", &bars.close.table)?;
+        bars.table.raw_set("market", false)?;
         // The columns are read-only already, so only `bars` becomes strict.
         freeze_strict_table(lua, bars.table.clone())?;
         Ok(bars)
@@ -332,6 +353,43 @@ impl Bars {
                 })();
                 self.table.set_readonly(true);
                 set_res?;
+            }
+        }
+        match &batch.market {
+            Some(m) => {
+                self.market.set_readonly(false);
+                let set_m: mlua::Result<()> = (|| {
+                    self.market
+                        .raw_set("equal_weight_ret_bps", m.equal_weight_ret_bps as f64)?;
+                    self.market
+                        .raw_set("market_vol_20d_bps", m.market_vol_20d_bps as f64)?;
+                    self.market
+                        .raw_set("breadth_above_20ma_bps", m.breadth_above_20ma_bps as f64)?;
+                    self.market
+                        .raw_set("breadth_above_50ma_bps", m.breadth_above_50ma_bps as f64)?;
+                    self.market.raw_set("advancers", m.advancers as f64)?;
+                    self.market.raw_set("decliners", m.decliners as f64)?;
+                    self.market.raw_set("total", m.total as f64)?;
+                    Ok(())
+                })();
+                self.market.set_readonly(true);
+                set_m?;
+                if self.market_shown != Some(true) {
+                    self.table.set_readonly(false);
+                    let res = self.table.raw_set("market", &self.market);
+                    self.table.set_readonly(true);
+                    res?;
+                    self.market_shown = Some(true);
+                }
+            }
+            None => {
+                if self.market_shown != Some(false) {
+                    self.table.set_readonly(false);
+                    let res = self.table.raw_set("market", false);
+                    self.table.set_readonly(true);
+                    res?;
+                    self.market_shown = Some(false);
+                }
             }
         }
         Ok(())

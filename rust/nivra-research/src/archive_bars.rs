@@ -114,7 +114,7 @@ impl Qualification {
 /// sizing, splits and the report a run returns. Raise it with any change that
 /// can move a bar experiment's score; a release that leaves it alone keeps
 /// every campaign's earlier scores comparable.
-pub const SIMULATION_VERSION: u32 = 1;
+pub const SIMULATION_VERSION: u32 = 2;
 
 /// The identity of the bar evaluator a campaign's scores were produced by:
 /// the strategy ABI, the simulation semantics and the Luau runtime. Unlike a

@@ -37,6 +37,9 @@ token*.txt
 
 # Local QA staging clone (DB credentials, cloned SQLite books/library, QA run artifacts)
 /.qa/
+/.venv-ml/
+__pycache__/
+*.pyc
 
 # Stale nested repo copy
 /nivra/

@@ -118,6 +118,7 @@ pub struct ActionOptionView<'a> {
     pub open_minute: i64,
     pub entries_today: u64,
     pub last_exit_at_ms: Option<i64>,
+    pub regime: nivra_core::quant::OptionChainRegime,
     pub spot_bars: Cow<'a, [ActionSpotBar]>,
     pub rows: Vec<ActionChainRow<'a>>,
 }

@@ -26,6 +26,15 @@ fn batch(at_ms: i64, split: BarSplit, ids: &[i64]) -> BarWorkerBatch {
             volume: column(1000),
         }),
         execution: None,
+        market: Some(BarMarket {
+            equal_weight_ret_bps: 25,
+            market_vol_20d_bps: 1_500,
+            breadth_above_20ma_bps: 6_000,
+            breadth_above_50ma_bps: 5_500,
+            advancers: 2,
+            decliners: 1,
+            total: ids.len() as u64,
+        }),
     }
 }
 
@@ -75,6 +84,10 @@ fn a_bar_script_sees_exact_columns_and_the_trusted_book_and_keeps_its_state() {
                 assert(not ok and string.find(message, "unknown field"))
             end
             assert(#bars.id == bars.len and #bars.close_paise == bars.len and #bars.volume == bars.len)
+            assert(bars.market ~= false and bars.market.equal_weight_ret_bps == 25)
+            assert(bars.market.market_vol_20d_bps == 1500 and bars.market.breadth_above_20ma_bps == 6000)
+            assert(bars.market.breadth_above_50ma_bps == 5500 and bars.market.total == bars.len)
+            assert(not pcall(function() bars.market.total = 0 end))
             for i = 1, bars.len do
                 local base = bars.id[i] * 100
                 assert(bars.open_paise[i] == base and bars.high_paise[i] == base + 9)
@@ -178,6 +191,7 @@ fn a_bar_script_sees_exact_columns_and_the_trusted_book_and_keeps_its_state() {
             volume: vec![100_000],
         }),
         execution: book,
+        market: None,
     };
     let mut opened = vec![];
     for i in 0..21 {

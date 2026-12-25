@@ -7,7 +7,7 @@ use nivra_core::{
 use nivra_luau::luau::action::{
     ActionBook, ActionHeld, ActionInstrument, ActionObservation, ActionProspect, ActionQuote,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 const LOOKBACK: usize = 20;
 const SESSION_START_MINUTE: u32 = 555;
@@ -66,11 +66,16 @@ impl FastSample {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Baseline {
     volume_sum: f64,
     sessions: u32,
     last_close: Option<i64>,
+    last_high: Option<i64>,
+    last_low: Option<i64>,
+    closes: VecDeque<i64>,
+    highs: VecDeque<i64>,
+    tr_bps: VecDeque<f64>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -80,7 +85,16 @@ struct SessionState {
     cum_typical_paise_volume: i128,
     avg_daily_volume: Option<f64>,
     ref_paise: Option<i64>,
+    day_open: Option<i64>,
+    day_high: Option<i64>,
+    day_low: Option<i64>,
     last_close: Option<i64>,
+    prev_close: Option<i64>,
+    prev_high: Option<i64>,
+    prev_low: Option<i64>,
+    atr_20d_bps: Option<f64>,
+    ret_5d_bps: Option<f64>,
+    high_20d: Option<i64>,
 }
 
 fn bar_imbalance(bar: Bar) -> Option<f64> {
@@ -156,6 +170,31 @@ impl FastScanner {
                 entry.sessions += 1;
             }
             if let Some(close) = state.last_close {
+                let prev = entry.last_close;
+                if let (Some(hi), Some(lo)) = (state.day_high, state.day_low) {
+                    let mut tr = (hi - lo).max(0) as f64;
+                    if let Some(pc) = prev {
+                        tr = tr.max((hi - pc).abs() as f64).max((lo - pc).abs() as f64);
+                    }
+                    let denom = prev.unwrap_or(close).max(1) as f64;
+                    let tr_b = tr / denom * 10_000.0;
+                    if tr_b.is_finite() {
+                        if entry.tr_bps.len() == 20 {
+                            entry.tr_bps.pop_front();
+                        }
+                        entry.tr_bps.push_back(tr_b);
+                    }
+                    if entry.highs.len() == 20 {
+                        entry.highs.pop_front();
+                    }
+                    entry.highs.push_back(hi);
+                    entry.last_high = Some(hi);
+                    entry.last_low = Some(lo);
+                }
+                if entry.closes.len() == 20 {
+                    entry.closes.pop_front();
+                }
+                entry.closes.push_back(close);
                 entry.last_close = Some(close);
             }
         }
@@ -186,6 +225,31 @@ impl FastScanner {
                             Some(baseline.volume_sum / f64::from(baseline.sessions));
                     }
                     self.sessions[idx].ref_paise = baseline.last_close;
+                    self.sessions[idx].prev_close = baseline.last_close;
+                    self.sessions[idx].prev_high = baseline.last_high;
+                    self.sessions[idx].prev_low = baseline.last_low;
+                    if !baseline.tr_bps.is_empty() {
+                        let atr =
+                            baseline.tr_bps.iter().sum::<f64>() / baseline.tr_bps.len() as f64;
+                        if atr.is_finite() && atr > 0.0 {
+                            self.sessions[idx].atr_20d_bps = Some(atr);
+                        }
+                    }
+                    if baseline.closes.len() >= 6 {
+                        let old = baseline.closes[baseline.closes.len() - 6];
+                        let last = *baseline.closes.back().unwrap_or(&0);
+                        if old > 0 && last > 0 {
+                            let r5 = (last as f64 / old as f64 - 1.0) * 10_000.0;
+                            if r5.is_finite() {
+                                self.sessions[idx].ret_5d_bps = Some(r5);
+                            }
+                        }
+                    }
+                    if let Some(&h20) = baseline.highs.iter().max()
+                        && h20 > 0
+                    {
+                        self.sessions[idx].high_20d = Some(h20);
+                    }
                 }
             }
         }
@@ -205,6 +269,9 @@ impl FastScanner {
                     .cum_typical_paise_volume
                     .saturating_add(typical * i128::from(bar.volume));
             }
+            state.day_open.get_or_insert(bar.open);
+            state.day_high = Some(state.day_high.map_or(bar.high, |h| h.max(bar.high)));
+            state.day_low = Some(state.day_low.map_or(bar.low, |l| l.min(bar.low)));
             state.last_close = Some(bar.close);
             state.ref_paise.get_or_insert(bar.open);
         }
@@ -291,6 +358,9 @@ impl Lane {
                     abs_move = change.abs();
                     feats.push((Feature::AbsoluteMoveBps.as_str(), abs_move));
                     if let Some(med) = median {
+                        if med.is_finite() {
+                            feats.push((Feature::MarketMoveBps.as_str(), med));
+                        }
                         let rel = change - med;
                         if rel.is_finite() {
                             feats.push((Feature::MarketRelativeBps.as_str(), rel));
@@ -373,6 +443,43 @@ impl Lane {
                         * 10_000.0;
                     if distance.is_finite() {
                         feats.push((Feature::CircuitDistanceBps.as_str(), distance));
+                    }
+                }
+                if let Some(pc) = state.prev_close
+                    && pc > 0
+                {
+                    feats.push((Feature::PrevClose.as_str(), pc as f64 / 100.0));
+                    if let Some(open) = state.day_open
+                        && open > 0
+                    {
+                        let gap = (open as f64 / pc as f64 - 1.0) * 10_000.0;
+                        if gap.is_finite() {
+                            feats.push((Feature::OvernightGapBps.as_str(), gap));
+                        }
+                    }
+                }
+                if let Some(ph) = state.prev_high
+                    && ph > 0
+                {
+                    feats.push((Feature::PrevHigh.as_str(), ph as f64 / 100.0));
+                }
+                if let Some(pl) = state.prev_low
+                    && pl > 0
+                {
+                    feats.push((Feature::PrevLow.as_str(), pl as f64 / 100.0));
+                }
+                if let Some(atr) = state.atr_20d_bps {
+                    feats.push((Feature::Atr20dBps.as_str(), atr));
+                }
+                if let Some(r5) = state.ret_5d_bps {
+                    feats.push((Feature::Ret5dBps.as_str(), r5));
+                }
+                if let Some(h20) = state.high_20d
+                    && h20 > 0
+                {
+                    let dist = ((current * 100.0) / h20 as f64 - 1.0) * 10_000.0;
+                    if dist.is_finite() {
+                        feats.push((Feature::DistHigh20dBps.as_str(), dist));
                     }
                 }
             }

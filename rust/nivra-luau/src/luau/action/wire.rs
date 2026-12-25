@@ -272,6 +272,21 @@ impl<'a> ActionOptionView<'a> {
         );
         put_u64(out, [self.entries_today]);
         put_optional(out, self.last_exit_at_ms.map(i64::to_le_bytes));
+        let r = &self.regime;
+        for f in [
+            r.atm_iv,
+            r.iv_skew,
+            r.rv_20d,
+            r.iv_rv_ratio,
+            r.pcr_oi,
+            r.pcr_depth,
+            r.overnight_gap_bps,
+        ] {
+            put_optional(out, f.map(f64::to_le_bytes));
+        }
+        for i in [r.prior_close_paise, r.prior_high_paise, r.prior_low_paise] {
+            put_optional(out, i.map(i64::to_le_bytes));
+        }
         put_list(out, &self.spot_bars, |out, bar| {
             put_i64(
                 out,
@@ -324,6 +339,18 @@ impl<'a> ActionOptionView<'a> {
             open_minute: input.i64()?,
             entries_today: input.u64()?,
             last_exit_at_ms: input.optional(Reader::i64)?,
+            regime: nivra_core::quant::OptionChainRegime {
+                atm_iv: input.optional(Reader::f64)?,
+                iv_skew: input.optional(Reader::f64)?,
+                rv_20d: input.optional(Reader::f64)?,
+                iv_rv_ratio: input.optional(Reader::f64)?,
+                pcr_oi: input.optional(Reader::f64)?,
+                pcr_depth: input.optional(Reader::f64)?,
+                overnight_gap_bps: input.optional(Reader::f64)?,
+                prior_close_paise: input.optional(Reader::i64)?,
+                prior_high_paise: input.optional(Reader::i64)?,
+                prior_low_paise: input.optional(Reader::i64)?,
+            },
             spot_bars: std::borrow::Cow::Owned(input.list(|input| {
                 Ok(ActionSpotBar {
                     minute: input.i64()?,

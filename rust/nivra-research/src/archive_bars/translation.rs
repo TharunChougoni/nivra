@@ -73,7 +73,7 @@ pub fn translation_probes(
         let call = |worker: &mut BarWorkerProcess, projected| {
             worker
                 .on_bars(
-                    &strategy_batch(at, split, bars, projected, None),
+                    &strategy_batch(at, split, bars, projected, None, None),
                     remaining(),
                 )
                 .map_err(|_| "translation_features_unavailable")

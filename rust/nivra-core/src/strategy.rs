@@ -25,6 +25,14 @@ pub enum Feature {
     SessionVwap,
     MinutesSinceOpen,
     RelVolumeTod,
+    MarketMoveBps,
+    PrevClose,
+    PrevHigh,
+    PrevLow,
+    OvernightGapBps,
+    Atr20dBps,
+    Ret5dBps,
+    DistHigh20dBps,
 }
 
 impl Feature {
@@ -49,6 +57,14 @@ impl Feature {
             Self::SessionVwap => "session_vwap",
             Self::MinutesSinceOpen => "minutes_since_open",
             Self::RelVolumeTod => "rel_volume_tod",
+            Self::MarketMoveBps => "market_move_bps",
+            Self::PrevClose => "prev_close",
+            Self::PrevHigh => "prev_high",
+            Self::PrevLow => "prev_low",
+            Self::OvernightGapBps => "overnight_gap_bps",
+            Self::Atr20dBps => "atr_20d_bps",
+            Self::Ret5dBps => "ret_5d_bps",
+            Self::DistHigh20dBps => "dist_high_20d_bps",
         }
     }
 }
@@ -760,6 +776,9 @@ pub fn median_move(moves: impl IntoIterator<Item = f64>) -> Option<f64> {
 fn add_market_relative(rows: &mut [FeatureRow], median: Option<f64>) {
     if let Some(median) = median {
         for row in rows {
+            if median.is_finite() {
+                row.features.insert(Feature::MarketMoveBps, median);
+            }
             if let Some(v) = row.features.get(&Feature::MoveBps).copied() {
                 row.features.insert(Feature::MarketRelativeBps, v - median);
                 row.features

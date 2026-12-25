@@ -575,6 +575,190 @@ fn black_value(kind: OptionKind, spot: f64, strike: f64, deviation: f64) -> f64 
     value.max(floor)
 }
 
+/// Risk-free rate used when inverting Nifty option chain midpoint prices to
+/// Black-Scholes implied volatility (matches NSE 91-day T-bill convention).
+pub const OPTION_REGIME_RATE: f64 = 0.065;
+
+/// One near-money option row used to summarize chain volatility and skew.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OptionRegimeRow {
+    pub option: OptionKind,
+    pub strike_paise: i64,
+    pub offset: i64,
+    pub bid_paise: i64,
+    pub ask_paise: i64,
+    pub depth_lots: u64,
+    pub open_interest: Option<u64>,
+}
+
+/// Causal prior-session spot context fed into option regime features.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PriorSpotContext {
+    pub prior_close_paise: Option<i64>,
+    pub prior_high_paise: Option<i64>,
+    pub prior_low_paise: Option<i64>,
+    pub rv_20d: Option<f64>,
+}
+
+/// Causal chain-level implied volatility, skew, put-call ratio and prior-day
+/// regime summary shared between `option_backtest`, `option_evidence` and live
+/// options execution.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct OptionChainRegime {
+    pub atm_iv: Option<f64>,
+    pub iv_skew: Option<f64>,
+    pub rv_20d: Option<f64>,
+    pub iv_rv_ratio: Option<f64>,
+    pub pcr_oi: Option<f64>,
+    pub pcr_depth: Option<f64>,
+    pub prior_close_paise: Option<i64>,
+    pub prior_high_paise: Option<i64>,
+    pub prior_low_paise: Option<i64>,
+    pub overnight_gap_bps: Option<f64>,
+}
+
+/// Annualized realized volatility from chronologically ordered daily closes
+/// (sample standard deviation of daily log-returns scaled by `sqrt(252)`).
+pub fn annualized_rv(closes_paise: &[i64]) -> Option<f64> {
+    if closes_paise.len() < 5 {
+        return None;
+    }
+    let mut rets = Vec::with_capacity(closes_paise.len() - 1);
+    for w in closes_paise.windows(2) {
+        if w[0] > 0 && w[1] > 0 {
+            let r = (w[1] as f64 / w[0] as f64).ln();
+            if r.is_finite() {
+                rets.push(r);
+            }
+        }
+    }
+    if rets.len() < 4 {
+        return None;
+    }
+    let n = rets.len() as f64;
+    let mean = rets.iter().sum::<f64>() / n;
+    let var = rets.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / (n - 1.0);
+    let rv = (var * 252.0).sqrt();
+    (rv.is_finite() && rv > 0.0).then_some(rv)
+}
+
+/// Summarize current option-chain IV, skew, put-call ratios and prior-session
+/// volatility/gap context purely causally.
+pub fn compute_option_chain_regime(
+    spot_paise: i64,
+    days_to_expiry: i64,
+    today_open_paise: Option<i64>,
+    prior: PriorSpotContext,
+    rows: &[OptionRegimeRow],
+) -> OptionChainRegime {
+    let spot = spot_paise as f64 / 100.0;
+    let t_years = (days_to_expiry.max(0) as f64).max(0.25) / 365.0;
+    let row_iv = |row: &OptionRegimeRow| -> Option<f64> {
+        if spot <= 0.0
+            || row.bid_paise <= 0
+            || row.ask_paise < row.bid_paise
+            || row.strike_paise <= 0
+        {
+            return None;
+        }
+        let mid = (row.bid_paise as f64 + row.ask_paise as f64) / 200.0;
+        let strike = row.strike_paise as f64 / 100.0;
+        bs_iv(row.option, mid, spot, strike, t_years, OPTION_REGIME_RATE)
+            .filter(|iv| iv.is_finite() && *iv > 0.01 && *iv < 5.0)
+    };
+
+    let mut atm_sum = 0.0;
+    let mut atm_cnt = 0u32;
+    let mut near_sum = 0.0;
+    let mut near_cnt = 0u32;
+    let mut otm_put_iv: Option<(i64, f64)> = None;
+    let mut otm_call_iv: Option<(i64, f64)> = None;
+    let mut put_oi = 0u128;
+    let mut call_oi = 0u128;
+    let mut put_depth = 0u128;
+    let mut call_depth = 0u128;
+
+    for row in rows {
+        match row.option {
+            OptionKind::Put => {
+                put_depth += u128::from(row.depth_lots);
+                if let Some(oi) = row.open_interest {
+                    put_oi += u128::from(oi);
+                }
+            }
+            OptionKind::Call => {
+                call_depth += u128::from(row.depth_lots);
+                if let Some(oi) = row.open_interest {
+                    call_oi += u128::from(oi);
+                }
+            }
+        }
+        if let Some(iv) = row_iv(row) {
+            if row.offset == 0 {
+                atm_sum += iv;
+                atm_cnt += 1;
+            } else if row.offset.abs() == 1 {
+                near_sum += iv;
+                near_cnt += 1;
+            }
+            if row.option == OptionKind::Put && (-2..=-1).contains(&row.offset) {
+                // Prefer -2 OTM put, else -1.
+                if otm_put_iv.is_none_or(|(off, _)| row.offset < off) {
+                    otm_put_iv = Some((row.offset, iv));
+                }
+            }
+            if row.option == OptionKind::Call && (1..=2).contains(&row.offset) {
+                // Prefer +2 OTM call, else +1.
+                if otm_call_iv.is_none_or(|(off, _)| row.offset > off) {
+                    otm_call_iv = Some((row.offset, iv));
+                }
+            }
+        }
+    }
+
+    let atm_iv = if atm_cnt > 0 {
+        Some(atm_sum / f64::from(atm_cnt))
+    } else if near_cnt > 0 {
+        Some(near_sum / f64::from(near_cnt))
+    } else {
+        None
+    };
+    let iv_skew = match (otm_put_iv, otm_call_iv) {
+        (Some((_, p)), Some((_, c))) if (p - c).is_finite() => Some(p - c),
+        _ => None,
+    };
+    let rv_20d = prior.rv_20d.filter(|v| v.is_finite() && *v > 0.01);
+    let iv_rv_ratio = match (atm_iv, rv_20d) {
+        (Some(iv), Some(rv)) => {
+            let ratio = iv / rv;
+            ratio.is_finite().then_some(ratio)
+        }
+        _ => None,
+    };
+    let pcr_oi = (put_oi > 0 && call_oi > 0).then(|| put_oi as f64 / call_oi as f64);
+    let pcr_depth = (put_depth > 0 && call_depth > 0).then(|| put_depth as f64 / call_depth as f64);
+    let overnight_gap_bps = match (today_open_paise, prior.prior_close_paise) {
+        (Some(open), Some(prev)) if open > 0 && prev > 0 => {
+            let gap = (open as f64 / prev as f64 - 1.0) * 10_000.0;
+            gap.is_finite().then_some(gap)
+        }
+        _ => None,
+    };
+
+    OptionChainRegime {
+        atm_iv,
+        iv_skew,
+        rv_20d,
+        iv_rv_ratio,
+        pcr_oi,
+        pcr_depth,
+        prior_close_paise: prior.prior_close_paise.filter(|&v| v > 0),
+        prior_high_paise: prior.prior_high_paise.filter(|&v| v > 0),
+        prior_low_paise: prior.prior_low_paise.filter(|&v| v > 0),
+        overnight_gap_bps,
+    }
+}
+
 // ---- Rolling window ----
 
 /// The last `cap` values with O(1) pushes and O(1) mean and deviation. The
@@ -1112,6 +1296,74 @@ mod tests {
         assert!(iv(Call, 99.9).is_some() && iv(Put, 89.9).is_some());
         assert_eq!(bs_iv(Call, 5.0, 100.0, 100.0, 0.0, 0.0), None);
         assert_eq!(bs_iv(Call, 5.0, f64::NAN, 100.0, 1.0, 0.0), None);
+
+        // Option chain regime and annualized realized vol helpers.
+        let closes: Vec<i64> = (0..10)
+            .map(|i| 2_500_000 + if i % 2 == 0 { 10_000 } else { -8_000 })
+            .collect();
+        let rv = annualized_rv(&closes).expect("annualized rv");
+        assert!(rv > 0.05 && rv < 0.5, "unexpected rv={rv}");
+        let t = 5.0 / 365.0;
+        let atm_c = bs_price(Call, 25_000.0, 25_000.0, t, OPTION_REGIME_RATE, 0.14).unwrap();
+        let atm_p = bs_price(Put, 25_000.0, 25_000.0, t, OPTION_REGIME_RATE, 0.14).unwrap();
+        let otm_p = bs_price(Put, 25_000.0, 24_900.0, t, OPTION_REGIME_RATE, 0.17).unwrap();
+        let otm_c = bs_price(Call, 25_000.0, 25_100.0, t, OPTION_REGIME_RATE, 0.12).unwrap();
+        let rows = [
+            OptionRegimeRow {
+                option: Call,
+                strike_paise: 2_500_000,
+                offset: 0,
+                bid_paise: (atm_c * 100.0).round() as i64 - 5,
+                ask_paise: (atm_c * 100.0).round() as i64 + 5,
+                depth_lots: 10,
+                open_interest: Some(1000),
+            },
+            OptionRegimeRow {
+                option: Put,
+                strike_paise: 2_500_000,
+                offset: 0,
+                bid_paise: (atm_p * 100.0).round() as i64 - 5,
+                ask_paise: (atm_p * 100.0).round() as i64 + 5,
+                depth_lots: 12,
+                open_interest: Some(1200),
+            },
+            OptionRegimeRow {
+                option: Put,
+                strike_paise: 2_490_000,
+                offset: -2,
+                bid_paise: (otm_p * 100.0).round() as i64 - 5,
+                ask_paise: (otm_p * 100.0).round() as i64 + 5,
+                depth_lots: 8,
+                open_interest: Some(800),
+            },
+            OptionRegimeRow {
+                option: Call,
+                strike_paise: 2_510_000,
+                offset: 2,
+                bid_paise: (otm_c * 100.0).round() as i64 - 5,
+                ask_paise: (otm_c * 100.0).round() as i64 + 5,
+                depth_lots: 10,
+                open_interest: Some(1000),
+            },
+        ];
+        let regime = compute_option_chain_regime(
+            2_500_000,
+            5,
+            Some(2_505_000),
+            PriorSpotContext {
+                prior_close_paise: Some(2_495_000),
+                prior_high_paise: Some(2_510_000),
+                prior_low_paise: Some(2_485_000),
+                rv_20d: Some(rv),
+            },
+            &rows,
+        );
+        assert!((regime.atm_iv.unwrap() - 0.14).abs() < 0.005);
+        assert!((regime.iv_skew.unwrap() - 0.05).abs() < 0.01);
+        assert!((regime.pcr_oi.unwrap() - 1.0).abs() < 1e-9);
+        assert!((regime.pcr_depth.unwrap() - 1.0).abs() < 1e-9);
+        assert!(regime.iv_rv_ratio.unwrap() > 0.0);
+        assert!((regime.overnight_gap_bps.unwrap() - 40.08016).abs() < 0.1);
     }
 
     #[test]

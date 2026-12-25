@@ -476,6 +476,11 @@ pub(super) struct Run {
     session_baseline: Amount,
     /// When the current session's daily loss latch fired, if it has.
     session_latched_at_ms: Option<i64>,
+    /// Causal prior-session spot context and trailing closes for `rv_20d`.
+    prior_spot_close: Option<i64>,
+    prior_spot_high: Option<i64>,
+    prior_spot_low: Option<i64>,
+    spot_closes: std::collections::VecDeque<i64>,
     metrics: Metrics,
 }
 
@@ -567,6 +572,10 @@ impl Run {
             session: None,
             session_baseline: capital,
             session_latched_at_ms: None,
+            prior_spot_close: None,
+            prior_spot_high: None,
+            prior_spot_low: None,
+            spot_closes: std::collections::VecDeque::with_capacity(22),
             metrics: Self::empty_metrics(spread, spread_scale, capital),
         }
     }
@@ -819,6 +828,21 @@ impl Run {
             let price = self.pricing.sell(mark, offset, s.days_to_expiry);
             let fill = Fill::at(last, price, "session_close");
             self.exit(s, &mut day, contract, units, fill)?;
+        }
+        if let Some(last_bar) = s.spot_bars.last() {
+            let mut hi = last_bar.high_paise;
+            let mut lo = last_bar.low_paise;
+            for bar in &s.spot_bars {
+                hi = hi.max(bar.high_paise);
+                lo = lo.min(bar.low_paise);
+            }
+            self.prior_spot_close = Some(last_bar.close_paise);
+            self.prior_spot_high = Some(hi);
+            self.prior_spot_low = Some(lo);
+            if self.spot_closes.len() == 21 {
+                self.spot_closes.pop_front();
+            }
+            self.spot_closes.push_back(last_bar.close_paise);
         }
         self.mark_drawdown(&day)?;
         self.latch_daily_loss(&day, last, policy)
@@ -1194,6 +1218,32 @@ impl Run {
                 )
             })
             .collect();
+        let closes_slice = self.spot_closes.make_contiguous();
+        let prior_ctx = nivra_core::quant::PriorSpotContext {
+            prior_close_paise: self.prior_spot_close,
+            prior_high_paise: self.prior_spot_high,
+            prior_low_paise: self.prior_spot_low,
+            rv_20d: nivra_core::quant::annualized_rv(closes_slice),
+        };
+        let regime_rows: Vec<nivra_core::quant::OptionRegimeRow> = rows
+            .iter()
+            .map(|r| nivra_core::quant::OptionRegimeRow {
+                option: r.option,
+                strike_paise: r.strike_paise,
+                offset: r.offset,
+                bid_paise: r.bid_paise,
+                ask_paise: r.ask_paise,
+                depth_lots: r.depth_lots,
+                open_interest: r.open_interest,
+            })
+            .collect();
+        let regime = nivra_core::quant::compute_option_chain_regime(
+            spot,
+            s.days_to_expiry,
+            s.spot_bars.first().map(|b| b.open_paise),
+            prior_ctx,
+            &regime_rows,
+        );
         let obs = ActionObservation {
             at_ms,
             prospects: Vec::new(),
@@ -1220,6 +1270,7 @@ impl Run {
                 open_minute: i64::from(policy.session_start_minute),
                 entries_today: day.entries_today,
                 last_exit_at_ms: day.last_exit_at_ms,
+                regime,
                 spot_bars: Cow::Borrowed(&s.spot_bars[..minute.spot_count]),
                 rows,
             }),

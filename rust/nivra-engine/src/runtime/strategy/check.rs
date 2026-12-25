@@ -618,6 +618,15 @@ fn bars(source: &str, declared: &Declared) -> Checked {
                 cash_paise,
                 positions: held.values().copied().collect(),
             }),
+            market: Some(nivra_luau::luau::bar::BarMarket {
+                equal_weight_ret_bps: 15,
+                market_vol_20d_bps: 1_400,
+                breadth_above_20ma_bps: 6_250,
+                breadth_above_50ma_bps: 6_250,
+                advancers: 5,
+                decliners: 3,
+                total: NAMES as u64,
+            }),
             close_paise: closes.clone(),
         };
         for (row, units) in vm.on_bars(&batch)? {

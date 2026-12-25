@@ -5,8 +5,8 @@ use super::{
     book::{Book, Summary, instrument_id},
     *,
 };
-use nivra_luau::luau::bar::{BarDetail, BarExecution, BarSplit, BarWorkerBatch};
-use std::collections::BTreeSet;
+use nivra_luau::luau::bar::{BarDetail, BarExecution, BarMarket, BarSplit, BarWorkerBatch};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 /// One requested start of a fresh execution book. The strategy is told to
 /// drop its simulated book at the same boundary, so neither side carries a
@@ -57,6 +57,122 @@ pub(super) struct Outcome {
 /// Target units by batch row.
 type Targets = Vec<(usize, u64)>;
 
+#[derive(Default)]
+struct InstTrack {
+    prev_close: Option<i64>,
+    ring50: VecDeque<i64>,
+    sum20: i128,
+    sum50: i128,
+}
+
+/// Split-local causal market breadth & volatility tracker. Updates strictly on
+/// the bars admitted to the active split so Explore and Validate never leak.
+#[derive(Default)]
+pub(super) struct MarketTracker {
+    by_id: HashMap<usize, InstTrack>,
+    rets20: VecDeque<f64>,
+}
+
+impl MarketTracker {
+    pub(super) fn observe(&mut self, bars: &[Bar]) -> BarMarket {
+        let mut ret_sum = 0.0f64;
+        let mut ret_cnt = 0u64;
+        let mut advancers = 0u64;
+        let mut decliners = 0u64;
+        let mut above20 = 0u64;
+        let mut elig20 = 0u64;
+        let mut above50 = 0u64;
+        let mut elig50 = 0u64;
+
+        for bar in bars {
+            if bar.close <= 0 {
+                continue;
+            }
+            let st = self.by_id.entry(bar.instrument).or_default();
+            if let Some(prev) = st.prev_close
+                && prev > 0
+            {
+                let r = ((bar.close as f64 / prev as f64) - 1.0) * 10_000.0;
+                if r.is_finite() {
+                    ret_sum += r.clamp(-5_000.0, 5_000.0);
+                    ret_cnt += 1;
+                    if bar.close > prev {
+                        advancers += 1;
+                    } else if bar.close < prev {
+                        decliners += 1;
+                    }
+                }
+            }
+            st.prev_close = Some(bar.close);
+            let n_before = st.ring50.len();
+            if n_before >= 20 {
+                let leaving20 = st.ring50[n_before - 20];
+                st.sum20 -= i128::from(leaving20);
+            }
+            if n_before == 50
+                && let Some(oldest) = st.ring50.pop_front()
+            {
+                st.sum50 -= i128::from(oldest);
+            }
+            st.ring50.push_back(bar.close);
+            st.sum20 += i128::from(bar.close);
+            st.sum50 += i128::from(bar.close);
+            let n = st.ring50.len();
+            if n >= 20 {
+                elig20 += 1;
+                if i128::from(bar.close) * 20 > st.sum20 {
+                    above20 += 1;
+                }
+            }
+            if n >= 50 {
+                elig50 += 1;
+                if i128::from(bar.close) * 50 > st.sum50 {
+                    above50 += 1;
+                }
+            }
+        }
+
+        let ew_ret = if ret_cnt > 0 {
+            ret_sum / ret_cnt as f64
+        } else {
+            0.0
+        };
+        if ret_cnt > 0 && ew_ret.is_finite() {
+            if self.rets20.len() == 20 {
+                self.rets20.pop_front();
+            }
+            self.rets20.push_back(ew_ret);
+        }
+        let vol_20d_bps = if self.rets20.len() >= 5 {
+            let n = self.rets20.len() as f64;
+            let mean = self.rets20.iter().sum::<f64>() / n;
+            let var = self.rets20.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / (n - 1.0);
+            let ann = (var * 252.0).sqrt();
+            if ann.is_finite() {
+                ann.round() as i64
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+
+        BarMarket {
+            equal_weight_ret_bps: if ew_ret.is_finite() {
+                ew_ret.round() as i64
+            } else {
+                0
+            },
+            market_vol_20d_bps: vol_20d_bps,
+            breadth_above_20ma_bps: (above20 * 10_000).checked_div(elig20).unwrap_or(0) as i64,
+            breadth_above_50ma_bps: (above50 * 10_000).checked_div(elig50).unwrap_or(0) as i64,
+            advancers,
+            decliners,
+            total: bars.len() as u64,
+        }
+    }
+}
+
 /// The batch a strategy sees. A projected one carries only the close.
 pub(super) fn strategy_batch(
     at_ms: i64,
@@ -64,6 +180,7 @@ pub(super) fn strategy_batch(
     bars: &[Bar],
     projected: bool,
     execution: Option<BarExecution>,
+    market: Option<BarMarket>,
 ) -> BarWorkerBatch {
     let column = |value: fn(&Bar) -> i64| bars.iter().map(value).collect::<Vec<_>>();
     BarWorkerBatch {
@@ -81,6 +198,7 @@ pub(super) fn strategy_batch(
             volume: column(|bar| bar.volume),
         }),
         execution,
+        market: (!projected).then_some(market).flatten(),
     }
 }
 
@@ -118,6 +236,7 @@ pub(super) struct Simulation<'a> {
     test_first: Option<Summary>,
     folds: Vec<Summary>,
     test_trace: Trace,
+    market: MarketTracker,
 }
 
 impl<'a> Simulation<'a> {
@@ -167,6 +286,7 @@ impl<'a> Simulation<'a> {
             test_first: None,
             folds: Vec::new(),
             test_trace: Trace::default(),
+            market: MarketTracker::default(),
         }
     }
 
@@ -223,6 +343,7 @@ impl<'a> Simulation<'a> {
             if reset {
                 self.book_resets.push(BookReset { at_ms: at, split });
             }
+            let market = self.market.observe(bars);
             if self.embargoed.contains(&nivra_core::time::ist_date(at)) {
                 return Ok(());
             }
@@ -231,7 +352,14 @@ impl<'a> Simulation<'a> {
                 Split::Test => &mut self.test,
             };
             let execution = book.execution(reset)?;
-            let targets = strategy(&strategy_batch(at, split, bars, false, Some(execution)))?;
+            let targets = strategy(&strategy_batch(
+                at,
+                split,
+                bars,
+                false,
+                Some(execution),
+                Some(market),
+            ))?;
             if split == Split::Test
                 && let Some(stress) = self.stress.as_mut()
             {

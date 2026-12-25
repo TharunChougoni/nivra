@@ -105,6 +105,13 @@ fn optional(value: Option<i64>) -> mlua::Result<Value> {
     value.map_or(Ok(Value::Boolean(false)), int)
 }
 
+fn optional_float(value: Option<f64>) -> mlua::Result<Value> {
+    match value {
+        Some(v) if v.is_finite() => Ok(Value::Number(v)),
+        _ => Ok(Value::Boolean(false)),
+    }
+}
+
 fn float(value: f64) -> mlua::Result<Value> {
     check_finite_f64(value, "observation value")
         .map(Value::Number)
@@ -230,6 +237,16 @@ names!(
     gst_bps,
     buy_bps,
     sell_bps,
+    atm_iv,
+    iv_skew,
+    rv_20d,
+    iv_rv_ratio,
+    pcr_oi,
+    pcr_depth,
+    prior_close_paise,
+    prior_high_paise,
+    prior_low_paise,
+    overnight_gap_bps,
 );
 
 /// Tables kept for reuse, one per entry of a map or an array. The `n`th entry
@@ -779,6 +796,7 @@ impl Input {
         let underlying_key = intern(&mut self.strings, lua, view.underlying_key)?;
         let expiry = intern(&mut self.strings, lua, &view.expiry)?;
         let n = &self.names;
+        let r = &view.regime;
         set_fields(
             &self.options,
             [
@@ -792,6 +810,16 @@ impl Input {
                 (&n.open_minute, int(view.open_minute)?),
                 (&n.entries_today, count(view.entries_today)?),
                 (&n.last_exit_at_ms, optional(view.last_exit_at_ms)?),
+                (&n.atm_iv, optional_float(r.atm_iv)?),
+                (&n.iv_skew, optional_float(r.iv_skew)?),
+                (&n.rv_20d, optional_float(r.rv_20d)?),
+                (&n.iv_rv_ratio, optional_float(r.iv_rv_ratio)?),
+                (&n.pcr_oi, optional_float(r.pcr_oi)?),
+                (&n.pcr_depth, optional_float(r.pcr_depth)?),
+                (&n.prior_close_paise, optional(r.prior_close_paise)?),
+                (&n.prior_high_paise, optional(r.prior_high_paise)?),
+                (&n.prior_low_paise, optional(r.prior_low_paise)?),
+                (&n.overnight_gap_bps, optional_float(r.overnight_gap_bps)?),
             ],
         )
     }

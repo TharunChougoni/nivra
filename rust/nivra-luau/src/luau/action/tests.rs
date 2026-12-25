@@ -87,6 +87,18 @@ fn options() -> ActionObservation<'static> {
         open_minute: 555,
         entries_today: 0,
         last_exit_at_ms: None,
+        regime: nivra_core::quant::OptionChainRegime {
+            atm_iv: Some(0.145),
+            iv_skew: Some(0.018),
+            rv_20d: Some(0.12),
+            iv_rv_ratio: Some(0.145 / 0.12),
+            pcr_oi: Some(1.15),
+            pcr_depth: Some(0.92),
+            prior_close_paise: Some(2_595_000),
+            prior_high_paise: Some(2_605_000),
+            prior_low_paise: Some(2_588_000),
+            overnight_gap_bps: Some(19.2678),
+        },
         spot_bars: std::borrow::Cow::Owned(vec![ActionSpotBar {
             minute: 555,
             open_paise: 2_600_000,
@@ -169,6 +181,11 @@ fn an_action_script_sees_the_observation_exactly_and_cannot_change_it() {
             assert(view.expiry == "2026-12-08" and view.days_to_expiry == 3 and not view.expiry_day)
             assert(view.atm_strike_paise == 2600000 and view.open_minute == 555)
             assert(view.entries_today == 0 and view.last_exit_at_ms == false)
+            assert(math.abs(view.atm_iv - 0.145) < 1e-9 and math.abs(view.iv_skew - 0.018) < 1e-9)
+            assert(math.abs(view.rv_20d - 0.12) < 1e-9 and view.iv_rv_ratio > 1.2)
+            assert(math.abs(view.pcr_oi - 1.15) < 1e-9 and math.abs(view.pcr_depth - 0.92) < 1e-9)
+            assert(view.prior_close_paise == 2595000 and view.prior_high_paise == 2605000)
+            assert(view.prior_low_paise == 2588000 and view.overnight_gap_bps > 19.0)
             assert(view.spot_age_ms == 200 and #view.spot_bars == 1)
             local bar = view.spot_bars[1]
             assert(bar.minute == 555 and bar.open_paise == 2600000 and bar.high_paise == 2600900)

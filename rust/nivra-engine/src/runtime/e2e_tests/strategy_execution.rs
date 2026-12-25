@@ -1245,6 +1245,7 @@ fn nifty_trailing_profit_lock_exits_on_peak_giveback() {
                 open_minute: 555,
                 entries_today: 1,
                 last_exit_at_ms: None,
+                regime: nivra_core::quant::OptionChainRegime::default(),
                 spot_bars: Cow::Borrowed(&[]),
                 rows: Vec::new(),
             }),

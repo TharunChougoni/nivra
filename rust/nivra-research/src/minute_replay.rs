@@ -43,7 +43,7 @@ const SLEEVE: SleeveId = SleeveId::CashIntraday;
 
 /// Increment the simulation revision when changing trading semantics.
 pub fn evaluator_sha256() -> String {
-    sha256_hex(format!("minute_replay\n{ACTION_ABI}\nsimulation=3\nT-1,close,eligible-open,OLHC,outward-bps,mis,forced-flat\n{}",action_runner_sha256()).as_bytes())
+    sha256_hex(format!("minute_replay\n{ACTION_ABI}\nsimulation=4\nT-1,close,eligible-open,OLHC,outward-bps,mis,forced-flat,daily-ctx=v2\n{}",action_runner_sha256()).as_bytes())
 }
 
 pub struct Request {

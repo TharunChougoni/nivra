@@ -3,7 +3,7 @@
 
 use super::super::wire::{Decoded, INVALID, MAX_ERROR_MESSAGE, Reader, frame, put_len, put_text};
 use super::{
-    BarDetail, BarExecution, BarPosition, BarSplit, BarWorkerBatch, BarWorkerFailure,
+    BarDetail, BarExecution, BarMarket, BarPosition, BarSplit, BarWorkerBatch, BarWorkerFailure,
     BarWorkerInit, BarWorkerReply,
 };
 
@@ -64,6 +64,16 @@ impl BarWorkerBatch {
                     out.extend(position.entry_paise.to_le_bytes());
                 }
             }
+            out.push(u8::from(self.market.is_some()));
+            if let Some(m) = &self.market {
+                out.extend(m.equal_weight_ret_bps.to_le_bytes());
+                out.extend(m.market_vol_20d_bps.to_le_bytes());
+                out.extend(m.breadth_above_20ma_bps.to_le_bytes());
+                out.extend(m.breadth_above_50ma_bps.to_le_bytes());
+                out.extend(m.advancers.to_le_bytes());
+                out.extend(m.decliners.to_le_bytes());
+                out.extend(m.total.to_le_bytes());
+            }
         });
     }
 
@@ -105,6 +115,19 @@ impl BarWorkerBatch {
         } else {
             None
         };
+        let market = if input.flag()? {
+            Some(BarMarket {
+                equal_weight_ret_bps: input.i64()?,
+                market_vol_20d_bps: input.i64()?,
+                breadth_above_20ma_bps: input.i64()?,
+                breadth_above_50ma_bps: input.i64()?,
+                advancers: input.u64()?,
+                decliners: input.u64()?,
+                total: input.u64()?,
+            })
+        } else {
+            None
+        };
         input.end()?;
         Ok(Self {
             at_ms,
@@ -113,6 +136,7 @@ impl BarWorkerBatch {
             close_paise,
             detail,
             execution,
+            market,
         })
     }
 }

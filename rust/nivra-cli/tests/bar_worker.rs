@@ -24,6 +24,7 @@ fn batch(at_ms: i64, split: BarSplit) -> BarWorkerBatch {
                 entry_paise: 19_000,
             }],
         }),
+        market: None,
     }
 }
 

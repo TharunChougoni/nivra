@@ -146,6 +146,25 @@ impl Run<'_> {
         let sizing = &policy.sizing;
         let bps = |rate: Money| rate.amount().to_f64();
         let underlying_key = spot.key.as_str();
+        let regime_rows: Vec<nivra_core::quant::OptionRegimeRow> = rows
+            .iter()
+            .map(|r| nivra_core::quant::OptionRegimeRow {
+                option: r.option,
+                strike_paise: r.strike_paise,
+                offset: r.offset,
+                bid_paise: r.bid_paise,
+                ask_paise: r.ask_paise,
+                depth_lots: r.depth_lots,
+                open_interest: r.open_interest,
+            })
+            .collect();
+        let regime = nivra_core::quant::compute_option_chain_regime(
+            spot_paise,
+            self.days_to_expiry,
+            self.spot_bars.first().map(|b| b.open_paise),
+            nivra_core::quant::PriorSpotContext::default(),
+            &regime_rows,
+        );
         let obs = ActionObservation {
             at_ms: at,
             prospects: Vec::new(),
@@ -172,6 +191,7 @@ impl Run<'_> {
                 open_minute: i64::from(policy.session_start_minute),
                 entries_today: self.entries_today,
                 last_exit_at_ms: self.last_exit_at_ms,
+                regime,
                 spot_bars: std::borrow::Cow::Borrowed(&self.spot_bars),
                 rows,
             }),

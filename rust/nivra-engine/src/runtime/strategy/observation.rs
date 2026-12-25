@@ -125,9 +125,66 @@ fn exit(exit: &ExitIntent) -> Result<ActionExitIntent> {
 fn option_view(view: &OptionView) -> Result<ActionOptionView<'_>> {
     let bar_paise = |rupees: f64| (rupees * 100.0).round() as i64;
     let chain = &view.chain;
+    let spot_paise = paise(chain.spot_amount, Round::Nearest)?;
+    let spot_bars: Vec<ActionSpotBar> = view
+        .spot_bars
+        .iter()
+        .map(|bar| ActionSpotBar {
+            minute: bar.minute.into(),
+            open_paise: bar_paise(bar.open),
+            high_paise: bar_paise(bar.high),
+            low_paise: bar_paise(bar.low),
+            close_paise: bar_paise(bar.close),
+        })
+        .collect();
+    let rows: Vec<ActionChainRow<'_>> = chain
+        .rows
+        .iter()
+        .map(|row| {
+            Ok(ActionChainRow {
+                instrument_key: &row.instrument_key,
+                option: if row.option == "call" {
+                    OptionKind::Call
+                } else {
+                    OptionKind::Put
+                },
+                strike_paise: paise(row.strike_amount, Round::Nearest)?,
+                offset: row.offset,
+                lot_size: row.lot_size,
+                bid_paise: paise(row.bid_amount, Round::Down)?,
+                ask_paise: paise(row.ask_amount, Round::Up)?,
+                spread_ticks: row.spread_ticks,
+                depth_lots: row.depth_lots,
+                quote_age_ms: row.quote_age_ms,
+                open_interest: row.open_interest,
+                lot_cash_paise: paise(row.lot_cash_amount, Round::Up)?,
+                affordable_lots: row.affordable_lots,
+                round_trip_cost_bps: row.round_trip_cost_bps,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let regime_rows: Vec<nivra_core::quant::OptionRegimeRow> = rows
+        .iter()
+        .map(|r| nivra_core::quant::OptionRegimeRow {
+            option: r.option,
+            strike_paise: r.strike_paise,
+            offset: r.offset,
+            bid_paise: r.bid_paise,
+            ask_paise: r.ask_paise,
+            depth_lots: r.depth_lots,
+            open_interest: r.open_interest,
+        })
+        .collect();
+    let regime = nivra_core::quant::compute_option_chain_regime(
+        spot_paise,
+        chain.days_to_expiry,
+        spot_bars.first().map(|b| b.open_paise),
+        nivra_core::quant::PriorSpotContext::default(),
+        &regime_rows,
+    );
     Ok(ActionOptionView {
         underlying_key: &chain.underlying_key,
-        spot_paise: paise(chain.spot_amount, Round::Nearest)?,
+        spot_paise,
         spot_age_ms: chain.spot_age_ms,
         expiry: std::borrow::Cow::Owned(chain.expiry.to_string()),
         days_to_expiry: chain.days_to_expiry,
@@ -136,44 +193,9 @@ fn option_view(view: &OptionView) -> Result<ActionOptionView<'_>> {
         open_minute: view.open_minute.into(),
         entries_today: view.entries_today as u64,
         last_exit_at_ms: view.last_exit_at_ms,
-        spot_bars: std::borrow::Cow::Owned(
-            view.spot_bars
-                .iter()
-                .map(|bar| ActionSpotBar {
-                    minute: bar.minute.into(),
-                    open_paise: bar_paise(bar.open),
-                    high_paise: bar_paise(bar.high),
-                    low_paise: bar_paise(bar.low),
-                    close_paise: bar_paise(bar.close),
-                })
-                .collect(),
-        ),
-        rows: chain
-            .rows
-            .iter()
-            .map(|row| {
-                Ok(ActionChainRow {
-                    instrument_key: &row.instrument_key,
-                    option: if row.option == "call" {
-                        OptionKind::Call
-                    } else {
-                        OptionKind::Put
-                    },
-                    strike_paise: paise(row.strike_amount, Round::Nearest)?,
-                    offset: row.offset,
-                    lot_size: row.lot_size,
-                    bid_paise: paise(row.bid_amount, Round::Down)?,
-                    ask_paise: paise(row.ask_amount, Round::Up)?,
-                    spread_ticks: row.spread_ticks,
-                    depth_lots: row.depth_lots,
-                    quote_age_ms: row.quote_age_ms,
-                    open_interest: row.open_interest,
-                    lot_cash_paise: paise(row.lot_cash_amount, Round::Up)?,
-                    affordable_lots: row.affordable_lots,
-                    round_trip_cost_bps: row.round_trip_cost_bps,
-                })
-            })
-            .collect::<Result<_>>()?,
+        regime,
+        spot_bars: std::borrow::Cow::Owned(spot_bars),
+        rows,
     })
 }
 
