@@ -16,7 +16,7 @@ With `planner.autoresearch.enabled`, Rust runs a continuous five-arena loop acro
 - `options:afternoon`
 
 Rust owns the arena ledger, frozen partitions, statistical gates, quotas, and clock.
-An optional adviser model (`planner.autoresearch.plan.model`) provides one Markdown memo per night (up to 16,000 characters in `research_day.plan_blob`).
+An optional adviser model (`planner.autoresearch.plan.model`, gated by `planner.autoresearch.plan.enabled`, default `true` when `plan` is present) provides one Markdown memo per night (up to 16,000 characters in `research_day.plan_blob`). Set `plan.enabled` to `false` (or omit `plan`) to run direct researcher-only search and hillclimbing while preserving the saved adviser configuration.
 The researcher model owns the search, iteration, and `evaluate` calls.
 Validation numeric metrics stay hidden from model feedback.
 

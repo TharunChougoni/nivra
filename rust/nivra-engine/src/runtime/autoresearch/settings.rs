@@ -101,12 +101,36 @@ pub(crate) struct ForwardSettings {
     pub probation_when_empty: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// One `plan` turn per research night, on the research lane
 /// with its own model and the same turn allowance as a goal turn.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PlanSettings {
-    pub model: ModelSpec,
+    /// Run the nightly adviser plan turn. Defaults to `true` when the `plan`
+    /// block is present; set `false` to run researcher-only search and
+    /// hillclimbing while keeping the saved `model` config.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelSpec>,
+}
+
+impl PlanSettings {
+    pub(crate) fn valid(&self) -> bool {
+        match (&self.model, self.enabled) {
+            (Some(model), _) => model.valid(),
+            (None, false) => true,
+            (None, true) => false,
+        }
+    }
+
+    pub(crate) fn active_model(&self) -> Option<&ModelSpec> {
+        self.enabled.then_some(self.model.as_ref()).flatten()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -355,7 +379,7 @@ impl AutoresearchSettings {
             && self.delay_after_close_minutes <= MAX_DELAY_AFTER_CLOSE_MINUTES
             && (1..=10).contains(&self.max_consecutive_failures)
             && (10_000..=3_600_000).contains(&self.idle_poll_ms)
-            && self.plan.as_ref().is_none_or(|plan| plan.model.valid());
+            && self.plan.as_ref().is_none_or(PlanSettings::valid);
         if ok {
             Ok(())
         } else {
@@ -370,6 +394,11 @@ impl AutoresearchSettings {
             calls: self.day.calls,
             usd_micros: usd_micros(self.day.usd),
         }
+    }
+
+    /// The night plan step's model when the plan step is configured and enabled.
+    pub(crate) fn plan_model(&self) -> Option<&ModelSpec> {
+        self.plan.as_ref().and_then(PlanSettings::active_model)
     }
 
     /// The arena's settings; a missing key keeps the arena's defaults.

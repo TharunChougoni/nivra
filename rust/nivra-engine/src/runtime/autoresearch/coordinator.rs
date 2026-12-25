@@ -661,7 +661,7 @@ fn advance(
         return Ok(wait("arena_quota_spent"));
     }
     let continuing = day.counters["goal_turns"].as_i64().unwrap_or(0) > 0;
-    if let Some(planner) = &settings.plan
+    if let Some(plan_model) = settings.plan_model()
         && day.plan_state.is_none()
         && !continuing
     {
@@ -680,7 +680,7 @@ fn advance(
             "executor_task":load_task_prompt(s.cfg,"autoresearch_goal")?,
         });
         let mut turn = turn_plan(settings, grant(TurnKind::Plan), brief, now);
-        turn.model = Some(planner.model.clone());
+        turn.model = Some(plan_model.clone());
         // Claim the one optional call before dispatch. After a crash the goal can run unaided.
         day.plan_state = Some("attempted".into());
         arenas.upsert_day(&day)?;
@@ -1207,6 +1207,38 @@ mod tests {
                 0
             );
         }
+        // `plan.enabled: false` skips the plan turn completely while keeping the
+        // saved `plan.model` block in config for later re-enabling.
+        let dir = tempfile::tempdir()?;
+        let mut c = test_config(dir.path());
+        c.session = night;
+        let cfg = test_planner(test_settings(json!({
+            "plan": {"enabled": false, "model": {"provider": "fake", "id": "m"}}
+        })));
+        assert!(cfg.autoresearch_plan_model().is_none());
+        let mut turns = ScriptedTurns::new(vec![Ok(ok_end("done"))]);
+        let now = ist("2026-12-15", 22, 0);
+        let first = run_step(&c, &cfg, &mut turns, now, true, night)?;
+        assert_eq!(first.state, "goal_step_finished");
+        assert_eq!(turns.seen.borrow().len(), 1);
+        assert_eq!(turns.seen.borrow()[0].0, TurnKind::Goal);
+        let day = open_arena(&c)?.day(night)?.unwrap();
+        assert_eq!(day.plan_state, None);
+        assert_eq!(day.plan_blob, None);
+        assert_eq!(
+            super::status::status(&c, &cfg, now)["plan_model"],
+            Value::Null
+        );
+        assert!(
+            serde_json::from_value::<AutoresearchSettings>(json!({"plan": {"enabled": false}}))?
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            serde_json::from_value::<AutoresearchSettings>(json!({"plan": {"enabled": true}}))?
+                .validate()
+                .is_err()
+        );
         Ok(())
     }
 

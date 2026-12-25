@@ -119,7 +119,7 @@ pub(crate) fn status(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
                 "plan_state":d.plan_state,"replans":d.replans,"counters":d.counters})),
             "arenas":rows,
             "forward_tests":promotion::status(&arenas, None)?["forward_tests"],
-            "plan_model":settings.plan.as_ref().map(|plan| &plan.model),
+            "plan_model":settings.plan_model(),
         }))
     };
     read().unwrap_or_else(|error| {

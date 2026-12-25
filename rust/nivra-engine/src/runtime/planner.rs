@@ -220,13 +220,12 @@ fn choice_policy_bytes(cfg: &PlannerConfig) -> Result<Vec<u8>> {
     }))?)
 }
 impl PlannerConfig {
-    /// The model the night's autoresearch plan step calls, when one is set.
+    /// The model the night's autoresearch plan step calls, when configured and enabled.
     /// Preflight asks pi whether it knows it, as it does for the lane models.
     pub fn autoresearch_plan_model(&self) -> Option<&super::agent::ModelSpec> {
         self.autoresearch
             .as_ref()
-            .and_then(|loop_settings| loop_settings.plan.as_ref())
-            .map(|plan| &plan.model)
+            .and_then(|loop_settings| loop_settings.plan_model())
     }
     /// The qualification policy in force: the configured block, else the
     /// defaults.

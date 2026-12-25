@@ -630,6 +630,29 @@ mod tests {
             reply_each([(true, true), (true, true), reply]);
             assert_eq!(inspect(&config, Some(&unit)), Err(code));
         }
+        // Disabling `autoresearch.plan` keeps the saved model block without
+        // querying or requiring its provider credentials during preflight.
+        {
+            let mut disabled: serde_json::Value =
+                serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+            disabled["planner"]["autoresearch"]["plan"]["enabled"] = serde_json::json!(false);
+            fs::write(&config, disabled.to_string()).unwrap();
+            fs::write(
+                agent_dir.join("check.json"),
+                serde_json::json!({ "models": [{"known":true,"auth":true},{"known":true,"auth":true}] })
+                    .to_string(),
+            )
+            .unwrap();
+            assert_eq!(inspect(&config, Some(&unit)), Ok(vec![]));
+            let query: serde_json::Value =
+                serde_json::from_slice(&fs::read(agent_dir.join("query.json")).unwrap()).unwrap();
+            assert_eq!(
+                query,
+                serde_json::json!([{"provider":"mistral","id":"deepseek-v4-1-flash-1017"},
+                    {"provider":"openai-codex","id":"gpt-6.1-sol"}])
+            );
+            write_planner(Path::new("/bin/sh"));
+        }
         reply(true, true);
         // The book's directories are what protection needs; a unit that does not
         // grant them still refuses to start.

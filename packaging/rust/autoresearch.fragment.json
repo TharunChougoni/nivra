@@ -94,6 +94,7 @@
 		"idle_poll_ms": 300000,
 		"skill_review": true,
 		"plan": {
+			"enabled": false,
 			"model": {
 				"provider": "openai-codex",
 				"id": "gpt-6.3-astra",

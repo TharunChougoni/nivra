@@ -577,7 +577,7 @@ review. The block is operational: it never enters the planner policy hash.
 | `max_consecutive_failures` | `2` | 1 to 10 | Infrastructure failures in a night that pause the loop |
 | `idle_poll_ms` | `300000` | 10000 to 3600000 | Poll interval while waiting |
 | `skill_review` | `true` | | Review learned skill drafts on the review lane |
-| `plan` | absent | `{"model": {"provider", "id", "thinking"}}` | Ask once per logical night for a Markdown memo. The host passes the memo to each goal turn. Without this key or a usable response, the researcher starts from the shipped skills. |
+| `plan` | absent | `{"enabled": true, "model": {"provider", "id", "thinking"}}` | Optional adviser step that runs once per logical night for a Markdown memo passed to each goal turn. `enabled` defaults to `true` when `plan` is present; set `"enabled": false` (or omit `plan`) to skip the adviser turn and preflight credential check so the researcher runs direct search and hillclimbing while keeping the saved `model` block ready to re-enable. |
 
 Run `nivra research-loop migrate --config PAPER_CONFIG` before starting an upgraded
 controller on an existing v2 `research.sqlite`: it creates a backup snapshot,
