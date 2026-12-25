@@ -413,7 +413,7 @@ test("skills load from default repo skills and the workspace skills dir Rust nam
   assert.equal(r1.status, "ok", r1.error);
   assert.deepEqual(agent.skillDiagnostics("desk"), []);
   const names = agent.loadedSkills("desk").map((s) => s.name).sort();
-  assert.deepEqual(names, ["autoresearch", "backtest-methodology", "custom-gap-fade", "regime-check", "strategy-abi", "strategy-library", "strategy-review"]);
+  assert.deepEqual(names, ["autoresearch", "backtest-methodology", "custom-gap-fade", "ml-meta-labeling", "regime-check", "strategy-abi", "strategy-library", "strategy-review"]);
 
   const sysPrompt = agent.systemPrompt("desk") ?? "";
   assert.ok(sysPrompt.includes("<available_skills>"));
@@ -574,7 +574,7 @@ test("malformed and colliding skills produce diagnostics without failing the tur
   const emitted = sent.filter((m): m is Extract<Outbound, { type: "event" }> => m.type === "event" && m.event.kind === "skill_diagnostic");
   assert.equal(emitted.length, diagnostics.length);
   // Default skills still loaded cleanly.
-  assert.equal(agent.loadedSkills("review").length, 6);
+  assert.equal(agent.loadedSkills("review").length, 7);
   agent.dispose();
 });
 
