@@ -40,6 +40,7 @@ token*.txt
 /.venv-ml/
 __pycache__/
 *.pyc
+*.egg-info/
 
 # Stale nested repo copy
 /nivra/
