@@ -301,24 +301,39 @@ impl<'a> Simulation<'a> {
             return Ok(());
         };
         let mut owned_admitted = std::mem::take(&mut self.admitted_buf);
-        let bars: &[Bar] = match &self.request.instrument_split {
-            None => bars,
-            Some((inst_split, tier)) => {
-                let mask = self.admitted_mask.get_or_insert_with(|| {
-                    keys.iter().map(|k| inst_split.admits(*tier, k)).collect()
-                });
-                if mask.len() != keys.len() {
-                    *mask = keys.iter().map(|k| inst_split.admits(*tier, k)).collect();
-                }
-                owned_admitted.clear();
-                for &bar in bars {
-                    if mask.get(bar.instrument).copied().unwrap_or(false) {
-                        owned_admitted.push(bar);
-                    }
-                }
-                &owned_admitted
+        // Exclude NSE ETFs (`NSE_EQ|INF*`) from equity bar simulations so
+        // research matches live `cash_swing` and never allocates equity slots
+        // to money-market / liquid ETFs.
+        let mask = self.admitted_mask.get_or_insert_with(|| {
+            keys.iter()
+                .map(|k| {
+                    !k.starts_with("NSE_EQ|INF")
+                        && match &self.request.instrument_split {
+                            None => true,
+                            Some((inst_split, tier)) => inst_split.admits(*tier, k),
+                        }
+                })
+                .collect()
+        });
+        if mask.len() != keys.len() {
+            *mask = keys
+                .iter()
+                .map(|k| {
+                    !k.starts_with("NSE_EQ|INF")
+                        && match &self.request.instrument_split {
+                            None => true,
+                            Some((inst_split, tier)) => inst_split.admits(*tier, k),
+                        }
+                })
+                .collect();
+        }
+        owned_admitted.clear();
+        for &bar in bars {
+            if mask.get(bar.instrument).copied().unwrap_or(false) {
+                owned_admitted.push(bar);
             }
-        };
+        }
+        let bars: &[Bar] = &owned_admitted;
         if bars.is_empty() {
             self.admitted_buf = owned_admitted;
             return Ok(());

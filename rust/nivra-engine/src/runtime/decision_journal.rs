@@ -189,11 +189,12 @@ pub(crate) fn read(
     now: i64,
 ) -> Result<Journal> {
     let open = session_open_ms(c).ok_or("decision_journal_session_unavailable")?;
-    let (selections, unavailable_reason) = match selections(c, open) {
+    let day_start = nivra_core::time::ist_midnight_ms(c.session);
+    let (selections, unavailable_reason) = match selections(c, day_start) {
         Ok(selections) => (selections, None),
         Err(error) => (Vec::new(), Some(failure_code(error.as_ref()))),
     };
-    let runs = run_activity(db, open, now)?;
+    let runs = run_activity(db, day_start, now)?;
     let fills = fill_counts(p, open, now);
     let mut decisions = plan_decisions(db, open, now, p, &fills)?;
     for selection in &selections {
@@ -391,6 +392,75 @@ fn run_activity(db: &Connection, open: i64, now: i64) -> Result<BTreeMap<String,
                 entry.applied += 1;
             } else {
                 entry.refused += 1;
+            }
+        }
+    }
+    // Fold per-strategy evaluation counts (including `no_actions` calls) so
+    // quiet active strategies report real evaluations instead of `0`.
+    if table(db, "strategy_call_counts")? {
+        let mut stmt = db.prepare(
+            "SELECT strategy_id, calls, first_at FROM strategy_call_counts WHERE last_at >= ?1 AND first_at <= ?2",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![open, now], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, calls, first_at) = row?;
+            let calls = u64::try_from(calls).unwrap_or(0);
+            if calls == 0 {
+                continue;
+            }
+            let entry = out.entry(id).or_insert_with(|| RunActivity {
+                evaluations: 0,
+                applied: 0,
+                refused: 0,
+                outcomes: BTreeMap::new(),
+                first_at,
+            });
+            entry.evaluations = entry.evaluations.max(calls);
+            entry.first_at = entry.first_at.min(first_at);
+        }
+    } else {
+        for tbl in ["strategy_call_timing", "option_strategy_call_timing"] {
+            if !table(db, tbl)? {
+                continue;
+            }
+            let sql = format!("SELECT body FROM {tbl}");
+            let mut stmt = db.prepare(&sql)?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let mut counts: BTreeMap<String, (u64, i64)> = BTreeMap::new();
+            for row in rows {
+                let body: Value = match serde_json::from_str(&row?) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
+                let (Some(id), Some(at)) = (
+                    body["strategy_id"].as_str(),
+                    body["observed_at_ms"].as_i64(),
+                ) else {
+                    continue;
+                };
+                if at < open || at > now {
+                    continue;
+                }
+                let e = counts.entry(id.to_owned()).or_insert((0, at));
+                e.0 += 1;
+                e.1 = e.1.min(at);
+            }
+            for (id, (calls, first_at)) in counts {
+                let entry = out.entry(id).or_insert_with(|| RunActivity {
+                    evaluations: 0,
+                    applied: 0,
+                    refused: 0,
+                    outcomes: BTreeMap::new(),
+                    first_at,
+                });
+                entry.evaluations = entry.evaluations.max(calls);
+                entry.first_at = entry.first_at.min(first_at);
             }
         }
     }

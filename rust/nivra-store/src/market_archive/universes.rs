@@ -65,3 +65,20 @@ pub fn session_universe(db: &mut Client, session: NaiveDate) -> Result<Option<Ve
     }
     Ok(Some(instruments))
 }
+
+/// Read the newest frozen cash instrument universe recorded in the archive.
+pub fn latest_session_universe(db: &mut Client) -> Result<Option<(NaiveDate, Vec<Instrument>)>> {
+    let Some(row) = db.query_opt(
+        "SELECT session, instruments FROM session_universes ORDER BY session DESC LIMIT 1",
+        &[],
+    )?
+    else {
+        return Ok(None);
+    };
+    let session: NaiveDate = row.get(0);
+    let instruments: Vec<Instrument> = serde_json::from_value(row.get(1))?;
+    if !valid_instruments(&instruments) {
+        return Err("archive_session_universe_invalid".into());
+    }
+    Ok(Some((session, instruments)))
+}

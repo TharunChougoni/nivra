@@ -113,8 +113,11 @@ pub(crate) fn partition_spec(
     Ok(spec)
 }
 
-/// Whether the active partition must roll, and why: its looks are spent,
-/// `roll_months` of new sealed data accrued, or its frozen terms changed.
+/// Whether the active partition must roll, and why: its frozen terms changed,
+/// its looks are spent with newer sealed data, or `roll_months` of new sealed
+/// data accrued. Checking `terms_changed` first ensures a `looks_spent` arena
+/// on a static release can always roll when the operator raises `look_budget`
+/// or updates releases/costs/gates.
 fn roll_reason(
     active: &ActivePartition,
     want: &PartitionSpec,
@@ -122,14 +125,7 @@ fn roll_reason(
 ) -> Option<&'static str> {
     let recent_to = active.spec.validate.iter().map(|r| r.to).max()?;
     let spec = &active.spec;
-    if active.looks_used >= active.look_budget {
-        (want.validate[0].to > recent_to).then_some("looks_spent")
-    } else if recent_to
-        .checked_add_months(Months::new(roll_months))
-        .is_some_and(|due| want.validate[0].to >= due)
-    {
-        Some("new_data")
-    } else if spec.explore.from != want.explore.from
+    if spec.explore.from != want.explore.from
         || spec.look_budget != want.look_budget
         || spec.costs_sha256 != want.costs_sha256
         || spec.release_refs != want.release_refs
@@ -146,6 +142,13 @@ fn roll_reason(
         || want.validate[0].to < recent_to
     {
         Some("terms_changed")
+    } else if active.looks_used >= active.look_budget {
+        (want.validate[0].to > recent_to).then_some("looks_spent")
+    } else if recent_to
+        .checked_add_months(Months::new(roll_months))
+        .is_some_and(|due| want.validate[0].to >= due)
+    {
+        Some("new_data")
     } else {
         None
     }
@@ -1059,6 +1062,17 @@ fn validation_grant<'a>(
         .is_some()
     {
         return Err(Error("validation_already_reserved"));
+    }
+    if let Some(cap) = x.settings.arena(arena).max_looks_per_night {
+        let cutoff = x.now.saturating_sub(18 * 3_600_000);
+        let recent = arenas
+            .looks(partition.id)?
+            .into_iter()
+            .filter(|row| row.at_ms >= cutoff)
+            .count();
+        if recent >= cap as usize {
+            return Err(Error("night_look_limit_reached"));
+        }
     }
     arenas.authorize_validate(key, &x.settings.gates_for(arena), x.now)
 }

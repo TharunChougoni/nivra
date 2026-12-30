@@ -280,11 +280,29 @@ fn previous_session(c: &Config, day: NaiveDate) -> Result<NaiveDate> {
 fn minute(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> bool) -> Result<Ran> {
     let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;
     let range = scored_range(run)?;
-    let instruments = crate::runtime::wide::history_instruments(c)?
+    let fees = c.paper_costs.clone().ok_or("paper_costs_required")?;
+    let warmup = previous_session(c, range.from)?;
+    let Some(_slot) = harness::compute_slot(c)? else {
+        return Err("research_compute_busy".into());
+    };
+    let mut db = crate::runtime::market_archive::connect(archive)
+        .map_err(|_| "archive_connection_failed")?;
+    let raw_instruments = match crate::runtime::wide::history_instruments(c) {
+        Ok(instruments) => instruments,
+        Err(err) => {
+            if let Ok(Some((_, instruments))) = market_archive::latest_session_universe(&mut db) {
+                instruments
+            } else {
+                return Err(err);
+            }
+        }
+    };
+    // `minute_replay` models equity MIS costs only; exclude NSE ETFs (`INF*`).
+    let instruments = raw_instruments
         .into_iter()
+        .filter(|i| !i.etf && !i.key.starts_with("NSE_EQ|INF"))
         .map(|i| (i.key.clone(), i))
         .collect();
-    let fees = c.paper_costs.clone().ok_or("paper_costs_required")?;
     let request = minute_replay::Request {
         strategy: option_backtest::Strategy {
             source: run.source.to_owned(),
@@ -303,12 +321,6 @@ fn minute(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> boo
         from: range.from,
         to: range.to,
     };
-    let warmup = previous_session(c, range.from)?;
-    let Some(_slot) = harness::compute_slot(c)? else {
-        return Err("research_compute_busy".into());
-    };
-    let mut db = crate::runtime::market_archive::connect(archive)
-        .map_err(|_| "archive_connection_failed")?;
     let report = minute_replay::run_stoppable(&mut db, &request, warmup, stop)?;
     let diagnostics = json!({
         "proxy": report.proxy,

@@ -163,7 +163,7 @@ function on_observation(obs)
                                 + 0.30 * clamp((dist_v + 300.0) / 300.0, -2.0, 2.5)
                             local score = sigmoid(z)
                             if score > best_score or (score == best_score and (best_key == nil or k < best_key)) then
-                                local limit = nivra.adjust_tick_paise(q.ask_paise, 6, inst.tick_paise, "up")
+                                local limit = nivra.adjust_tick_paise(q.ask_paise, 25, inst.tick_paise, "up")
                                 local stop = nivra.adjust_tick_paise(q.ask_paise, -stop_bps, inst.tick_paise, "down")
                                 local target = nivra.adjust_tick_paise(q.ask_paise, target_bps, inst.tick_paise, "down")
                                 if stop > 0 and stop < q.bid_paise and target > limit then

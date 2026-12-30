@@ -394,6 +394,56 @@ impl BookStore {
     }
 }
 
+/// Upgrade an existing v2 `fills` table whose CHECK constraint predates
+/// `'strategy_exit'`, preserving every row verbatim.
+fn ensure_fills_strategy_exit_constraint(tx: &Transaction<'_>) -> Result<()> {
+    let ddl: Option<String> = tx
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'fills'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(ddl) = ddl else {
+        return Ok(());
+    };
+    if ddl.contains("'strategy_exit'") {
+        return Ok(());
+    }
+    tx.execute_batch(
+        "CREATE TABLE fills_v2_upgrade (
+            seq INTEGER PRIMARY KEY,
+            order_id TEXT NOT NULL UNIQUE CHECK (length(order_id) > 0),
+            session TEXT NOT NULL REFERENCES sessions (session),
+            sleeve TEXT NOT NULL CHECK (sleeve IN ('options', 'cash_intraday', 'cash_swing')),
+            product TEXT NOT NULL CHECK (product IN ('mis', 'cnc', 'nrml')),
+            symbol TEXT NOT NULL CHECK (length(symbol) > 0),
+            class TEXT NOT NULL CHECK (class IN ('equity', 'etf', 'option')),
+            side TEXT NOT NULL CHECK (side IN ('buy', 'sell')),
+            units INTEGER NOT NULL CHECK (units > 0),
+            price_paise INTEGER NOT NULL CHECK (price_paise > 0),
+            fee_paise INTEGER NOT NULL CHECK (fee_paise >= 0),
+            cost_stack TEXT NOT NULL REFERENCES cost_stacks (sha256),
+            availability TEXT NOT NULL CHECK (availability IN ('settled', 'buy_only')),
+            settles_on TEXT,
+            exit_reason TEXT CHECK (exit_reason IN (
+                'stop', 'target', 'slot_end', 'mis_square_off', 'swing_exit',
+                'strategy_exit', 'conversion_unwind', 'expiry_settle', 'operator')),
+            at_ms INTEGER NOT NULL,
+            CHECK ((sleeve = 'options') = (product = 'nrml')),
+            CHECK (sleeve <> 'cash_intraday' OR product IN ('mis', 'cnc')),
+            CHECK (sleeve <> 'cash_swing' OR product = 'cnc'),
+            CHECK ((availability = 'buy_only') = (settles_on IS NOT NULL)),
+            CHECK ((side = 'sell') = (exit_reason IS NOT NULL)),
+            CHECK (side = 'sell' OR availability = 'settled')
+        ) STRICT;
+        INSERT INTO fills_v2_upgrade SELECT * FROM fills;
+        DROP TABLE fills;
+        ALTER TABLE fills_v2_upgrade RENAME TO fills;",
+    )?;
+    Ok(())
+}
+
 /// Whether `db` carries the v2 `paper.sqlite` schema.
 pub fn is_v2(db: &Connection) -> Result<bool> {
     let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -433,6 +483,7 @@ pub fn init_connection(
             if capitals(&tx)? != *sleeve_capitals {
                 return Err(Error("sleeve_capital_mismatch"));
             }
+            ensure_fills_strategy_exit_constraint(&tx)?;
         }
         _ => return Err(Error("book_store_schema_unknown")),
     }

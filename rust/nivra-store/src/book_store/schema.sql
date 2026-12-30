@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS fills (
     settles_on TEXT,
     exit_reason TEXT CHECK (exit_reason IN (
         'stop', 'target', 'slot_end', 'mis_square_off', 'swing_exit',
-        'conversion_unwind', 'expiry_settle', 'operator')),
+        'strategy_exit', 'conversion_unwind', 'expiry_settle', 'operator')),
     at_ms INTEGER NOT NULL,
     CHECK ((sleeve = 'options') = (product = 'nrml')),
     CHECK (sleeve <> 'cash_intraday' OR product IN ('mis', 'cnc')),

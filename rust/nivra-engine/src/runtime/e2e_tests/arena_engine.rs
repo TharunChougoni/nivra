@@ -624,6 +624,75 @@ fn e2e_looks_are_scarce_and_partitions_roll_with_a_monotonic_ledger() -> Result<
             .version,
         1
     );
+
+    // Raising `look_budget` rolls a `looks_spent` partition even without newer
+    // sealed data (`terms_changed` precedes `looks_spent`), and
+    // `max_looks_per_night` caps looks within the rolling night window.
+    let mut paced = settings.clone();
+    paced
+        .arenas
+        .get_mut(&ArenaId::OptionsOpen)
+        .unwrap()
+        .look_budget = 6;
+    paced
+        .arenas
+        .get_mut(&ArenaId::OptionsOpen)
+        .unwrap()
+        .max_looks_per_night = Some(1);
+    let x_paced = arena::Ctx {
+        c: &c,
+        cfg: &cfg,
+        settings: &paced,
+        runner: &Fake,
+        now: now + 13,
+        stop: &|| false,
+    };
+    arena::ensure_partitions(&x_paced, &mut arenas, sealed, sealed.succ_opt().unwrap())?;
+    let rolled = partition(&c);
+    assert_eq!(
+        (rolled.version, rolled.look_budget, rolled.looks_used),
+        (new.version + 1, 6, 0)
+    );
+    let mut cfg_paced = cfg.clone();
+    cfg_paced.autoresearch = Some(paced);
+    let p1 = evaluate(
+        &c,
+        &cfg_paced,
+        g,
+        path,
+        json!({"base":47,"pattern":7}),
+        now + 14,
+    );
+    let p2 = evaluate(
+        &c,
+        &cfg_paced,
+        g,
+        path,
+        json!({"base":48,"pattern":8}),
+        now + 15,
+    );
+    assert_eq!(
+        call(
+            &c,
+            &cfg_paced,
+            g,
+            "request_validation",
+            json!({"candidate_id": p1["candidate_id"]}),
+            now + 16,
+        )?["passed"],
+        true
+    );
+    assert_eq!(
+        call(
+            &c,
+            &cfg_paced,
+            g,
+            "request_validation",
+            json!({"candidate_id": p2["candidate_id"]}),
+            now + 17,
+        )?,
+        json!({"passed":false,"reason":"night_look_limit_reached"})
+    );
     Ok(())
 }
 

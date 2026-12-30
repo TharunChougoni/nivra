@@ -121,8 +121,6 @@ For a child candidate, copy candidate `17` into a new folder and add the spread 
     "trail_drop_bps": 45,
     "loser_cut_ms": 0,
     "loser_cut_bps": 30,
-    "exit_slip_bps": 12,
-    "conviction_bps": 9000,
     "promotion": {
       "order": "rising",
       "min_move_bps": 35,
@@ -133,8 +131,6 @@ For a child candidate, copy candidate `17` into a new folder and add the spread 
       "max_price": 5000
     },
     "hold_ms": 7200000,
-    "stop_cooldown_ms": 1800000,
-    "loss_exit_bps": -20,
     "max_per_symbol": 2,
     "max_stop_outs_per_symbol": 1,
     "min_runway_ms": 1800000,
@@ -237,8 +233,6 @@ Use the `recent_archive` selection timestamps from the current brief.
     "trail_drop_bps": 45,
     "loser_cut_ms": 0,
     "loser_cut_bps": 30,
-    "exit_slip_bps": 12,
-    "conviction_bps": 9000,
     "promotion": {
       "order": "rising",
       "min_move_bps": 35,
@@ -249,8 +243,6 @@ Use the `recent_archive` selection timestamps from the current brief.
       "max_price": 5000
     },
     "hold_ms": 7200000,
-    "stop_cooldown_ms": 1800000,
-    "loss_exit_bps": -20,
     "max_per_symbol": 2,
     "max_stop_outs_per_symbol": 1,
     "min_runway_ms": 1800000,

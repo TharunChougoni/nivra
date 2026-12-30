@@ -22,7 +22,8 @@ fn ledger_exit_reason(reason: Option<ExitReason>) -> LedgerExitReason {
         Some(ExitReason::ConversionUnwind) => LedgerExitReason::ConversionUnwind,
         Some(ExitReason::Expiry) => LedgerExitReason::ExpirySettle,
         Some(ExitReason::Halt) => LedgerExitReason::Operator,
-        Some(ExitReason::SwingExit) | None => LedgerExitReason::SwingExit,
+        Some(ExitReason::SwingExit) => LedgerExitReason::SwingExit,
+        None => LedgerExitReason::StrategyExit,
     }
 }
 
@@ -155,7 +156,19 @@ pub(crate) fn save_tx(
                     session: fill_session,
                     at_ms: fill.at,
                 };
-                let outcome = book_store::record_fill_tx(tx, &ledger_fill, &fill.costs)
+                let ledger_costs = if fill
+                    .sweep
+                    .as_ref()
+                    .is_some_and(|sweep| sweep.level + 1 < sweep.levels)
+                {
+                    let mut level_costs = fill.costs.clone();
+                    level_costs.brokerage_per_order = nivra_core::finance::Money::ZERO;
+                    level_costs.dp_charge_per_sell = nivra_core::finance::Money::ZERO;
+                    level_costs
+                } else {
+                    fill.costs.clone()
+                };
+                let outcome = book_store::record_fill_tx(tx, &ledger_fill, &ledger_costs)
                     .map_err(|e| Fail::new(e.0))?;
                 let cost_sha = book_store::intern_cost_stack_tx(tx, &fill.costs)
                     .map_err(|e| Fail::new(e.0))?;

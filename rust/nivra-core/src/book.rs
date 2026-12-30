@@ -166,6 +166,7 @@ named_enum!(
         SlotEnd => "slot_end",
         MisSquareOff => "mis_square_off",
         SwingExit => "swing_exit",
+        StrategyExit => "strategy_exit",
         ConversionUnwind => "conversion_unwind",
         ExpirySettle => "expiry_settle",
         Operator => "operator",

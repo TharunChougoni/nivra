@@ -24,6 +24,9 @@ const OPTIONS_SQL: SleeveSql = SleeveSql {
     select: "SELECT body FROM option_strategy_call_timing ORDER BY id DESC LIMIT ?",
 };
 
+const COUNTS_CREATE: &str = "CREATE TABLE IF NOT EXISTS strategy_call_counts(strategy_id TEXT PRIMARY KEY, calls INTEGER NOT NULL, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL);";
+const COUNTS_UPSERT: &str = "INSERT INTO strategy_call_counts(strategy_id, calls, first_at, last_at) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(strategy_id) DO UPDATE SET calls = calls + excluded.calls, first_at = min(first_at, excluded.first_at), last_at = max(last_at, excluded.last_at)";
+
 /// Each sleeve keeps its own window, so a busy one never evicts the other's.
 fn sql(sleeve: SleeveId) -> &'static SleeveSql {
     match sleeve {
@@ -127,10 +130,32 @@ pub(super) fn record_batch(
             }
             Err(error) => return Err(error.into()),
         };
+        let mut by_strategy: BTreeMap<&str, (i64, i64, i64)> = BTreeMap::new();
         for timing in pending.iter().chain(current) {
             insert.execute([serde_json::to_string(timing)?])?;
+            let entry = by_strategy.entry(timing.strategy_id.as_str()).or_insert((
+                0,
+                timing.observed_at_ms,
+                timing.observed_at_ms,
+            ));
+            entry.0 += 1;
+            entry.1 = entry.1.min(timing.observed_at_ms);
+            entry.2 = entry.2.max(timing.observed_at_ms);
         }
         db.execute(s.prune, [CALL_WINDOW as i64])?;
+        if !by_strategy.is_empty() {
+            let mut upsert = match db.prepare(COUNTS_UPSERT) {
+                Ok(stmt) => stmt,
+                Err(ref error) if is_missing_table(error) => {
+                    db.execute_batch(COUNTS_CREATE)?;
+                    db.prepare(COUNTS_UPSERT)?
+                }
+                Err(error) => return Err(error.into()),
+            };
+            for (strategy_id, (calls, first_at, last_at)) in by_strategy {
+                upsert.execute(rusqlite::params![strategy_id, calls, first_at, last_at])?;
+            }
+        }
         Ok(())
     })();
     if own_tx {

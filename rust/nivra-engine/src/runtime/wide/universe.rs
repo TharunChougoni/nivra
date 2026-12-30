@@ -221,9 +221,9 @@ fn build(c: &Config, security: &[u8], broker: &[u8], suspended: &[u8]) -> Result
             symbol: s.into(),
             series: kind.into(),
             tick,
-            // The broker master names an exchange traded fund in its
-            // instrument type; the NSE series alone never does.
-            etf: b["instrument_type"] == "ETF",
+            // Upstox BOD reports `EQ` for NSE ETFs; SEBI/NSDL `INF*` ISINs
+            // uniquely identify mutual-fund / ETF units in the NSE EQ series.
+            etf: b["instrument_type"] == "ETF" || id.starts_with("INF"),
         });
     }
     out.retain(|i| !conflicts.contains(&i.key));
@@ -288,10 +288,27 @@ pub(super) fn cached(c: &Config) -> Result<Universe> {
         return Err("universe_hash".into());
     }
     let rebuilt = build(c, &security, &broker, &suspended)?;
-    if rebuilt.instruments != manifest.instruments {
-        return Err("universe_mapping_changed".into());
-    }
     let mut manifest = manifest;
+    if rebuilt.instruments != manifest.instruments {
+        // Allow seamless in-memory upgrade when an already-frozen session
+        // manifest predates `INF*` ETF classification (identity/tick unchanged).
+        let only_inf_etf_upgrade = rebuilt.instruments.len() == manifest.instruments.len()
+            && rebuilt
+                .instruments
+                .iter()
+                .zip(manifest.instruments.iter())
+                .all(|(r, m)| {
+                    r.key == m.key
+                        && r.symbol == m.symbol
+                        && r.series == m.series
+                        && r.tick == m.tick
+                        && (r.etf == m.etf || (r.etf && !m.etf && r.key.starts_with("NSE_EQ|INF")))
+                });
+        if !only_inf_etf_upgrade {
+            return Err("universe_mapping_changed".into());
+        }
+        manifest.instruments = rebuilt.instruments;
+    }
     if let Some(authority) = &manifest.authority
         && authority.session() != c.session
     {
@@ -312,8 +329,30 @@ pub(super) fn store_in_archive(c: &Config, u: &Universe) -> Result<()> {
         return Ok(());
     }
     let mut db = super::super::market_archive::open(c)?;
-    nivra_store::market_archive::write_session_universe(&mut db, u.session, &u.instruments)?;
-    Ok(())
+    match nivra_store::market_archive::write_session_universe(&mut db, u.session, &u.instruments) {
+        Ok(_) => Ok(()),
+        Err(error)
+            if crate::runtime::failure_code(error.as_ref())
+                == "archive_session_universe_conflict" =>
+        {
+            // When an already-stored same-session universe only predates `INF*`
+            // ETF classification, keep the immutable archive row intact.
+            if let Some(stored) = nivra_store::market_archive::session_universe(&mut db, u.session)?
+                && stored.len() == u.instruments.len()
+                && u.instruments.iter().zip(stored.iter()).all(|(r, m)| {
+                    r.key == m.key
+                        && r.symbol == m.symbol
+                        && r.series == m.series
+                        && r.tick == m.tick
+                        && (r.etf == m.etf || (r.etf && !m.etf && r.key.starts_with("NSE_EQ|INF")))
+                })
+            {
+                return Ok(());
+            }
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Validate the session's three source files, then save them with the manifest

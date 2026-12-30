@@ -63,6 +63,11 @@ pub(crate) struct ArenaSettings {
     pub validate_months: u32,
     /// Validation looks a partition allows before it rolls.
     pub look_budget: u32,
+    /// Optional cap on validation looks spent in one research night (rolling
+    /// 18-hour window) so an arena cannot exhaust its entire partition budget
+    /// in a single night.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_looks_per_night: Option<u32>,
     /// Months of new sealed data that roll a partition.
     pub roll_months: u32,
     /// Versions this arena may forward-test at once.
@@ -210,6 +215,7 @@ impl ArenaSettings {
             },
             validate_months: if arena == ArenaId::CashIntraday { 2 } else { 6 },
             look_budget: 4,
+            max_looks_per_night: None,
             roll_months: 3,
             forward_capacity: 6,
             // Recorded top-50 NSE cash quotes show a ~2.2 bps full spread
@@ -232,6 +238,9 @@ impl ArenaSettings {
     fn valid(&self, arena: ArenaId) -> bool {
         (1..=60).contains(&self.validate_months)
             && (1..=200).contains(&self.look_budget)
+            && self
+                .max_looks_per_night
+                .is_none_or(|n| (1..=self.look_budget).contains(&n))
             && (1..=24).contains(&self.roll_months)
             && (1..=20).contains(&self.forward_capacity)
             && (1..=500).contains(&self.spread_bps)

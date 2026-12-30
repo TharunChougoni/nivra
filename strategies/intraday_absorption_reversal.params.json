@@ -24,12 +24,7 @@
     "min_runway_ms": 1800000,
     "trail_arm_bps": 95,
     "trail_drop_bps": 35,
-    "trail_floor_bps": 35,
-    "loser_cut_ms": 1500000,
-    "loser_cut_bps": 35,
-    "stop_base_bps": 38,
     "stop_vol_mult": 2,
-    "min_stop_bps": 55,
     "max_stop_bps": 105
   }
 }

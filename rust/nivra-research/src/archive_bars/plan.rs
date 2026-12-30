@@ -102,12 +102,30 @@ impl<'a> SwingPlanReplay<'a> {
             self.last_close.insert(bar.instrument, bar.close);
             self.last_bar_day.insert(bar.instrument, day);
         }
+        // Exclude NSE ETFs (`NSE_EQ|INF*`, e.g., liquid/debt ETFs) from equity
+        // swing selection while keeping `last_close` above so any carried ETF
+        // lot still gets an explicit orphan sell order at the open.
+        let equity_bars: Vec<Bar> = bars
+            .iter()
+            .copied()
+            .filter(|bar| {
+                keys.get(bar.instrument)
+                    .is_some_and(|key| !key.starts_with("NSE_EQ|INF"))
+            })
+            .collect();
         let execution = self.book.execution(self.first)?;
         self.first = false;
-        let market = self.market.observe(bars);
-        let batch = strategy_batch(at, Split::Test, bars, false, Some(execution), Some(market));
+        let market = self.market.observe(&equity_bars);
+        let batch = strategy_batch(
+            at,
+            Split::Test,
+            &equity_bars,
+            false,
+            Some(execution),
+            Some(market),
+        );
         let targets = self.vm.on_bars(&batch)?;
-        self.book.orders(at, bars, targets)?;
+        self.book.orders(at, &equity_bars, targets)?;
         Ok(())
     }
 

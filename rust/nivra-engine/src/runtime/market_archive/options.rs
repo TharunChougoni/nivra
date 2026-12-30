@@ -60,6 +60,18 @@ pub(super) struct OptionQueue {
     first_drop: Arc<AtomicI64>,
     pending: Option<Event>,
     retry_at: i64,
+    last_at_by_kind: std::collections::BTreeMap<(NaiveDate, &'static str), i64>,
+}
+
+fn evidence_kind(evidence: &OptionEvidence) -> &'static str {
+    match evidence {
+        OptionEvidence::Master(_) => "master",
+        OptionEvidence::Poll(_) => "poll",
+        OptionEvidence::Held(_) => "held",
+        OptionEvidence::Gate(_) => "gate",
+        OptionEvidence::Gap(_) => "gap",
+        OptionEvidence::CaptureGap(_) => "capture_gap",
+    }
 }
 
 impl OptionQueue {
@@ -77,8 +89,16 @@ impl OptionQueue {
                 first_drop,
                 pending: None,
                 retry_at: 0,
+                last_at_by_kind: std::collections::BTreeMap::new(),
             },
         )
+    }
+
+    fn next_at_ms(&self, session: NaiveDate, kind: &'static str, raw_ms: i64) -> i64 {
+        match self.last_at_by_kind.get(&(session, kind)) {
+            Some(&prev) if raw_ms <= prev => prev + 1,
+            _ => raw_ms,
+        }
     }
 
     pub(super) fn flush(&mut self, sink: &mut ArchiveSink, now: i64) -> bool {
@@ -89,22 +109,34 @@ impl OptionQueue {
             return false;
         };
         let dropped = self.first_drop.swap(0, Relaxed);
+        let kind = evidence_kind(&event.evidence);
+        let drop_at_ms =
+            (dropped > 0).then(|| self.next_at_ms(event.session, "capture_gap", dropped));
+        let event_at_ms = self.next_at_ms(event.session, kind, event.at_ms);
         let mut write = || {
             let db = sink.connection()?;
-            if dropped > 0 {
+            if let Some(at_ms) = drop_at_ms {
                 write_option_evidence(
                     db,
                     event.session,
-                    dropped,
+                    at_ms,
                     &OptionEvidence::CaptureGap(OptionGap {
                         reason: "option_capture_gap".into(),
                     }),
                 )?;
             }
-            write_option_evidence(db, event.session, event.at_ms, &event.evidence)
+            write_option_evidence(db, event.session, event_at_ms, &event.evidence)
         };
         match write() {
-            Ok(()) => true,
+            Ok(()) => {
+                if let Some(at_ms) = drop_at_ms {
+                    self.last_at_by_kind
+                        .insert((event.session, "capture_gap"), at_ms);
+                }
+                self.last_at_by_kind
+                    .insert((event.session, kind), event_at_ms);
+                true
+            }
             Err(error) => {
                 let code = failure_code(error.as_ref());
                 eprintln!("option_archive_write_failed reason={code}");

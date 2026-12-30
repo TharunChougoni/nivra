@@ -58,7 +58,10 @@ pub use retention::{
 };
 pub use scale::{DailyScaleCheck, InstrumentScaleBreak, SCALE_CONFLICT, daily_scale_breaks};
 pub use spreads::measure_spreads;
-pub use universes::{MAX_SESSION_UNIVERSE_INSTRUMENTS, session_universe, write_session_universe};
+pub use universes::{
+    MAX_SESSION_UNIVERSE_INSTRUMENTS, latest_session_universe, session_universe,
+    write_session_universe,
+};
 pub use writer::{
     CandleBar, CandleBatch, CandleUnit, FailedAttempt, FeedBatch, FeedBidLevel, FeedObservation,
     FeedPurpose, QuoteBatch, QuoteObservation, QuotePurpose, Receipt, import_candles,
