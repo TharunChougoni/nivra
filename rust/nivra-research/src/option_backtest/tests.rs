@@ -236,6 +236,27 @@ fn candle_fills_spreads_and_rejections_on_a_synthetic_session() {
         evidence.scenarios[1].1.net_pnl,
         report.double_spread.net_pnl
     );
+    // Zero headroom (max_price == observed ask) must be rejected at signal time
+    // under positive slippage_bps even when the next bar opens lower.
+    let mut tight = request(100_000);
+    tight.strategy.params["headroom_paise"] = serde_json::json!(0);
+    let costs: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packaging/rust/paper-costs.fragment.json"
+    )))
+    .unwrap();
+    tight.settings.policy.fees =
+        serde_json::from_value(costs["paper_costs_by_segment"]["NSE_FO"].clone()).unwrap();
+    let tight_report = replay(
+        &tight,
+        report.release.clone(),
+        SessionCounts::default(),
+        [Ok(session("2026-01-05", 9_900))],
+    )
+    .unwrap();
+    assert_eq!(tight_report.normal_spread.entries, 0);
+    assert_eq!(tight_report.normal_spread.price_limit_rejections, 1);
+
     let history = replay(
         &request(100_000),
         report.release.clone(),

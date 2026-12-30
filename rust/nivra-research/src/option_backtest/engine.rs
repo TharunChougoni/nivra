@@ -13,7 +13,7 @@ use nivra_core::{
         ActionBook as PlannerBook, CONTRACT_REFUSALS, HeldLot, Intent, OptionScope, PlanSide,
         Proposer, Verdict,
     },
-    execution::Instrument,
+    execution::{Instrument, Portfolio},
     finance::{Amount, CostClass, CostKind, CostOrder, CostStack, Money, Price, Side},
     market::{InstrumentKind, NiftyOptionMandate, OptionContract},
     quant::OptionKind,
@@ -393,8 +393,9 @@ impl Fill {
 /// What one strategy call was shown and decided on.
 struct Called {
     shown: Vec<Instrument>,
-    /// Each shown contract's depth, sorted by contract index.
-    depth: Vec<(usize, u64)>,
+    /// Each shown contract's `(contract, depth, observed_ask_paise)`, sorted by
+    /// contract index.
+    depth: Vec<(usize, u64, i64)>,
     equity: Amount,
     at_ms: i64,
     clock: u32,
@@ -1096,7 +1097,7 @@ impl Run {
                     at_ms,
                 },
             ));
-            depth.push((contract, volume));
+            depth.push((contract, volume, ask));
             if !in_near_band {
                 return Ok(());
             }
@@ -1293,7 +1294,7 @@ impl Run {
         }
         let shown: Vec<Instrument> = depth
             .iter()
-            .map(|&(contract, _)| {
+            .map(|&(contract, _, _)| {
                 let c = &s.catalog[&s.keys[contract]];
                 Instrument {
                     key: c.key.clone(),
@@ -1347,9 +1348,9 @@ impl Run {
                 return Ok(());
             }
         };
-        let by_key: BTreeMap<&str, (usize, u64)> = depth
+        let by_key: BTreeMap<&str, (usize, u64, i64)> = depth
             .iter()
-            .map(|&(contract, volume)| (s.keys[contract].as_str(), (contract, volume)))
+            .map(|&(contract, volume, ask)| (s.keys[contract].as_str(), (contract, volume, ask)))
             .collect();
         let book = PlannerBook {
             sleeve: SleeveId::Options,
@@ -1386,7 +1387,7 @@ impl Run {
                 .collect::<Result<_>>()?,
         };
         let verdicts = book.check(intents, &shown, at_ms, Proposer::Strategy, &|key| {
-            by_key.get(key).map(|&(_, volume)| volume)
+            by_key.get(key).map(|&(_, volume, _)| volume)
         });
         for Verdict {
             action,
@@ -1399,7 +1400,7 @@ impl Run {
                 self.reject(&reason);
                 continue;
             };
-            let (contract, _) = by_key[action.instrument_key.as_str()];
+            let (contract, _, observed_ask) = by_key[action.instrument_key.as_str()];
             let held = day.held.get(&contract).map(|h| h.exit);
             let exit = held
                 .map(exit_intent)
@@ -1419,6 +1420,17 @@ impl Run {
                         continue;
                     }
                     let max_price = action.max_price.ok_or("option_backtest_max_price")?;
+                    let tick = Price::try_from(paise(TICK_PAISE))?;
+                    let min_fill = Portfolio::execution_with_costs(
+                        Price::try_from(paise(observed_ask))?,
+                        tick,
+                        true,
+                        &self.costs,
+                    )?;
+                    if max_price < min_fill {
+                        self.reject("price_above_limit");
+                        continue;
+                    }
                     day.entries.push(PendingEntry {
                         contract,
                         units,

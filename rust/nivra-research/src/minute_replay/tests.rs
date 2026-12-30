@@ -405,6 +405,31 @@ end
         .collect();
     assert_eq!(original, changed, "future bars changed earlier features");
 
+    // A zero-headroom buy (max_price == observed ask) cannot clear live
+    // slippage_bps and must be refused at signal time even when the next bar
+    // opens far lower.
+    let zero_headroom = PROBE.replace(
+        r#"nivra.adjust_tick_paise(q.ask_paise, 20, 1, "up")"#,
+        "q.ask_paise",
+    );
+    let refused = replay_with(&zero_headroom, &gap);
+    assert!(
+        refused.fills.is_empty(),
+        "zero-headroom buy must not fill on next-bar dip: {:?}",
+        refused.fills
+    );
+    assert!(
+        refused
+            .normal
+            .entry_rejections
+            .get("price_above_max")
+            .copied()
+            .unwrap_or(0)
+            >= 1,
+        "expected signal-time price_above_max rejection: {:?}",
+        refused.normal.entry_rejections
+    );
+
     for (name, source) in INTRADAY {
         let report = replay_with(source, &tape);
         assert!(

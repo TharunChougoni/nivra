@@ -6,6 +6,7 @@ use nivra_core::{
 };
 use nivra_luau::luau::action::{
     ActionBook, ActionHeld, ActionInstrument, ActionObservation, ActionProspect, ActionQuote,
+    ActionSide,
 };
 use std::collections::{HashMap, VecDeque};
 
@@ -641,14 +642,66 @@ impl Lane {
                         shown.push(r.instruments[key].clone());
                     }
                 }
+                let meta: Vec<_> = outputs
+                    .iter()
+                    .map(|o| {
+                        (
+                            o.side,
+                            o.instrument_key.clone(),
+                            o.limit_price_paise,
+                            o.units,
+                            o.exit_intent.stop_paise,
+                            o.exit_intent.target_paise,
+                        )
+                    })
+                    .collect();
                 match planner_actions(outputs, &shown) {
                     Ok(actions) if !actions.is_empty() => {
-                        self.pending = Some(Pending {
-                            due: at + i64::try_from(r.decision_latency_ms)?,
-                            instruments: shown,
-                            held_at_signal: self.book.positions.keys().cloned().collect(),
-                            intents: actions.into_iter().map(Intent::from).collect(),
-                        });
+                        let mut intents = Vec::with_capacity(actions.len());
+                        for ((side, key, limit_paise, units, stop_paise, target_paise), action) in
+                            meta.into_iter().zip(actions)
+                        {
+                            // Match live paper execution: a buy whose max_price
+                            // cannot clear observed_ask + slippage_bps is
+                            // rejected immediately rather than resting until
+                            // the next bar open. Preserve contract errors so
+                            // SleeveDecision still counts them as failures.
+                            if side == ActionSide::Buy
+                                && units.is_none()
+                                && let Some(limit_paise) = limit_paise
+                                && let Some(&idx) = day.key_to_selected.get(key.as_str())
+                                && let Some(q) = close_buf[idx]
+                                && stop_paise.is_some_and(|s| s > 0 && s < q.bid_paise)
+                                && target_paise.is_none_or(|t| t > limit_paise)
+                            {
+                                let ask = Price::try_from(Amount::from_paise(q.ask_paise))?;
+                                let min_fill = Portfolio::execution_with_costs(
+                                    ask,
+                                    day.instruments[idx].tick,
+                                    true,
+                                    &r.fees,
+                                )?;
+                                let limit = Price::try_from(Amount::from_paise(limit_paise))?;
+                                if limit < min_fill {
+                                    self.diagnostics.buy_signals += 1;
+                                    *self
+                                        .diagnostics
+                                        .entry_rejections
+                                        .entry("price_above_max".into())
+                                        .or_default() += 1;
+                                    continue;
+                                }
+                            }
+                            intents.push(Intent::from(action));
+                        }
+                        if !intents.is_empty() {
+                            self.pending = Some(Pending {
+                                due: at + i64::try_from(r.decision_latency_ms)?,
+                                instruments: shown,
+                                held_at_signal: self.book.positions.keys().cloned().collect(),
+                                intents,
+                            });
+                        }
                     }
                     Ok(_) => (),
                     Err(code) => self.diagnostics.failure(code),

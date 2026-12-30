@@ -42,10 +42,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 const RESOLVE_MS: i64 = 30_000;
 /// Maximum buffered no-op call timings before a batched SQLite flush.
 const TIMING_FLUSH_BATCH: usize = 128;
-/// Least time between journaling the same per-symbol sizing refusal while
-/// its sleeve is not deployed; pushed depth can re-evaluate the same symbol
-/// several times per second.
-const SIZING_REFUSAL_COOLDOWN_MS: i64 = 30_000;
+/// Least time between journaling the same `(strategy, instrument, outcome)`
+/// refusal; pushed depth can re-evaluate the same symbol several times per
+/// second, and unfillable limits (such as `price_above_max`) would otherwise
+/// flood `strategy_action`, `execution_refusal`, and `ticks`.
+const REFUSAL_LOG_COOLDOWN_MS: i64 = 30_000;
 /// Actions, refusals and fills the dashboard lists.
 const RECENT: usize = 20;
 const ACTION_TABLE: &str = "CREATE TABLE IF NOT EXISTS strategy_action(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,observed_at INTEGER NOT NULL,strategy_id TEXT NOT NULL,idx INTEGER NOT NULL,instrument_key TEXT,side TEXT,units INTEGER NOT NULL,outcome TEXT NOT NULL);";
@@ -331,9 +332,9 @@ pub(in crate::runtime) struct StrategyRun {
     /// `(strategy, instrument, code)`. Each is written once; repeats wait
     /// until an exit frees room.
     capacity_logged: BTreeSet<(String, String, String)>,
-    /// Last journal time of per-symbol `size_below_min_order` refusals while
-    /// the sleeve is not deployed, as `(strategy, instrument, code) -> at_ms`.
-    sizing_refusal_logged: BTreeMap<(String, String, String), i64>,
+    /// Last journal time of per-symbol execution refusals, as
+    /// `(strategy, instrument, code) -> at_ms`.
+    refusal_logged: BTreeMap<(String, String, String), i64>,
 }
 
 impl StrategyRun {
@@ -371,7 +372,7 @@ impl StrategyRun {
             last_call_at_ms: None,
             pending_timings: VecDeque::new(),
             capacity_logged: BTreeSet::new(),
-            sizing_refusal_logged: BTreeMap::new(),
+            refusal_logged: BTreeMap::new(),
         }
     }
 
@@ -835,7 +836,6 @@ impl StrategyRun {
                     clock,
                 ) {
                     Ok(Some((results, deployed))) => {
-                        self.pending_timings.clear();
                         self.last_failure = None;
                         self.health
                             .completed(CallOutcome::returned(results, deployed));
@@ -1097,7 +1097,11 @@ impl StrategyRun {
         } else {
             BTreeSet::new()
         };
-        let mut sizing_logged = self.sizing_refusal_logged.clone();
+        let mut refusal_logged = self.refusal_logged.clone();
+        let mutated = results
+            .iter()
+            .any(|r| matches!(r.outcome.as_str(), "filled" | "exit_revised"));
+        let mut logged_any = false;
         {
             let mut insert_action = match tx.prepare(INSERT_ACTION_SQL) {
                 Ok(stmt) => stmt,
@@ -1129,21 +1133,18 @@ impl StrategyRun {
                         decided_at_ms,
                     });
                 }
-                if deployed
-                    && result.capacity_refusal()
-                    && !capacity_logged.insert((
+                let at = gate_at_ms.unwrap_or(now);
+                if deployed && result.capacity_refusal() {
+                    if !capacity_logged.insert((
                         strategy_id.clone(),
                         key.clone().unwrap_or_default(),
                         outcome.clone(),
-                    ))
-                {
-                    continue;
-                }
-                let at = gate_at_ms.unwrap_or(now);
-                if !deployed
-                    && outcome == "size_below_min_order"
-                    && !allow_sizing_refusal(
-                        &mut sizing_logged,
+                    )) {
+                        continue;
+                    }
+                } else if !matches!(outcome.as_str(), "filled" | "exit_revised")
+                    && !allow_refusal_log(
+                        &mut refusal_logged,
                         (
                             strategy_id.clone(),
                             key.clone().unwrap_or_default(),
@@ -1154,6 +1155,7 @@ impl StrategyRun {
                 {
                     continue;
                 }
+                logged_any = true;
                 insert_action.execute(rusqlite::params![
                     at,
                     observed_at,
@@ -1181,26 +1183,33 @@ impl StrategyRun {
                 }
             }
         }
-        tx.execute(
-            INSERT_TICKS_SQL,
-            rusqlite::params![
-                now,
-                json!({"sleeve":sleeve,"strategy_id":strategy_id,"observed_at_ms":observed_at,
-                "master_revision":outcome.master_revision,
-                "basis":if choice::is_fallback(strategy_id) { "fallback" } else { "accepted" },
-                "outcomes":results.iter().map(|r| r.outcome.as_str()).collect::<Vec<_>>()})
-                .to_string()
-            ],
-        )?;
-        book_db::save_tx(&tx, &book_binding(c)?, c, &next, now)?;
-        flight.timing.outcome = "actions_evaluated".into();
-        latency::record_batch(
-            &tx,
-            self.policy.sleeve,
-            &self.pending_timings,
-            Some(&flight.timing),
-        )?;
-        tx.commit()?;
+        if logged_any || mutated {
+            tx.execute(
+                INSERT_TICKS_SQL,
+                rusqlite::params![
+                    now,
+                    json!({"sleeve":sleeve,"strategy_id":strategy_id,"observed_at_ms":observed_at,
+                    "master_revision":outcome.master_revision,
+                    "basis":if choice::is_fallback(strategy_id) { "fallback" } else { "accepted" },
+                    "outcomes":results.iter().map(|r| r.outcome.as_str()).collect::<Vec<_>>()})
+                    .to_string()
+                ],
+            )?;
+            book_db::save_tx(&tx, &book_binding(c)?, c, &next, now)?;
+            flight.timing.outcome = "actions_evaluated".into();
+            latency::record_batch(
+                &tx,
+                self.policy.sleeve,
+                &self.pending_timings,
+                Some(&flight.timing),
+            )?;
+            tx.commit()?;
+            self.pending_timings.clear();
+        } else {
+            drop(tx);
+            flight.timing.outcome = "refusals_throttled".into();
+            self.push_pending_timing(db, flight.timing.clone())?;
+        }
         for (key, quote) in &remaining {
             if let Some(sample) = scan.samples.get_mut(key)
                 && sample.executable.as_ref().is_some_and(|current| {
@@ -1216,19 +1225,19 @@ impl StrategyRun {
         }
         *p = next;
         self.capacity_logged = capacity_logged;
-        self.sizing_refusal_logged = sizing_logged;
+        self.refusal_logged = refusal_logged;
         Ok(Some((results, deployed)))
     }
 }
 
-/// True when a per-symbol zero-unit sizing refusal should be journaled at
-/// `now`; repeats within the cooldown are skipped. Expired entries are pruned.
-fn allow_sizing_refusal(
+/// True when a per-symbol execution refusal should be journaled at `now`;
+/// repeats within the cooldown are skipped. Expired entries are pruned.
+fn allow_refusal_log(
     logged: &mut BTreeMap<(String, String, String), i64>,
     key: (String, String, String),
     now: i64,
 ) -> bool {
-    logged.retain(|_, at| now.saturating_sub(*at) < SIZING_REFUSAL_COOLDOWN_MS);
+    logged.retain(|_, at| now.saturating_sub(*at) < REFUSAL_LOG_COOLDOWN_MS);
     if logged.contains_key(&key) {
         return false;
     }
@@ -1283,30 +1292,48 @@ mod tests {
     #[test]
     fn sizing_refusals_are_deduped_per_symbol_with_a_cooldown() {
         let mut logged = BTreeMap::new();
-        let key = |symbol: &str| {
+        let key = |symbol: &str, code: &str| {
             (
                 "fallback:vwap_trend".to_owned(),
                 symbol.to_owned(),
-                "size_below_min_order".to_owned(),
+                code.to_owned(),
             )
         };
         let at = 1_795_000_000_000_i64;
-        assert!(allow_sizing_refusal(&mut logged, key("WAKEFIT"), at));
-        // Six pushed-depth evaluations inside one second journal once.
+        assert!(allow_refusal_log(
+            &mut logged,
+            key("WAKEFIT", "size_below_min_order"),
+            at
+        ));
+        assert!(allow_refusal_log(
+            &mut logged,
+            key("WAKEFIT", "price_above_max"),
+            at
+        ));
+        // Six pushed-depth evaluations inside one second journal once per code.
         for step in 1..=5 {
-            assert!(!allow_sizing_refusal(
+            assert!(!allow_refusal_log(
                 &mut logged,
-                key("WAKEFIT"),
+                key("WAKEFIT", "size_below_min_order"),
+                at + step * 160
+            ));
+            assert!(!allow_refusal_log(
+                &mut logged,
+                key("WAKEFIT", "price_above_max"),
                 at + step * 160
             ));
         }
         // Another symbol is unaffected, and the same symbol logs again after
         // the cooldown expires.
-        assert!(allow_sizing_refusal(&mut logged, key("OTHER"), at + 800));
-        assert!(allow_sizing_refusal(
+        assert!(allow_refusal_log(
             &mut logged,
-            key("WAKEFIT"),
-            at + SIZING_REFUSAL_COOLDOWN_MS
+            key("OTHER", "size_below_min_order"),
+            at + 800
+        ));
+        assert!(allow_refusal_log(
+            &mut logged,
+            key("WAKEFIT", "price_above_max"),
+            at + REFUSAL_LOG_COOLDOWN_MS
         ));
     }
 
